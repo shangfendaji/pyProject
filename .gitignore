@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 本地工具与临时文件（防呆：.tool 应在仓库外，若被移入则忽略）
+.tool/
+.dsh-tmp/
+fetch_gh.py
+_gh_lookup_tmp.py
