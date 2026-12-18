@@ -7,6 +7,7 @@ poetry 2.5.3 不再内置 export 命令，离线环境也装不上 poetry-plugin
 - requirements-dev.txt：`-r requirements.txt` + 测试依赖（pytest 及其传递依赖）。
 
 可重复执行：改 pyproject.toml 后先 `poetry lock`，再运行本脚本。
+Python 3.10 需要 `tomli`（`pip install tomli`；`requirements-dev.txt` 已按 3.10 锁定）。
 """
 
 from __future__ import annotations
@@ -15,8 +16,14 @@ from pathlib import Path
 
 try:
     import tomllib
-except ModuleNotFoundError:  # Python 3.10：标准库没有 tomllib，用 dev 依赖里锁定的 tomli
-    import tomli as tomllib
+except ModuleNotFoundError:  # Python 3.10：标准库没有 tomllib，回退到 tomli
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        raise SystemExit(
+            "Python 3.10 需要 tomli 才能生成依赖清单：pip install tomli"
+            '（或安装 requirements-dev.txt，其中已锁 tomli==2.5.0 ; python_version == "3.10"）'
+        )
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "poetry.lock"
