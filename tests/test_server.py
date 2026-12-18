@@ -115,10 +115,24 @@ def test_start_binds_port_and_accepts_clients(server):
     client.close()
 
 
+def test_new_client_receives_current_snapshot_on_join(server):
+    client = LoopbackClient(server.port)
+    assert wait_for(lambda: server.client_count == 1)
+
+    welcome = client.recv()
+
+    assert welcome["type"] == "broadcast"
+    assert welcome["phase"] == session_module.PHASE_EXPLORE
+    assert welcome["current_seat"] == 1
+    client.close()
+
+
 def test_intent_is_resolved_by_state_machine_and_broadcast_to_all(server):
     first = LoopbackClient(server.port)
     second = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 2)
+    first.recv()
+    second.recv()
 
     first.send_intent({"type": "end_turn"})
 
@@ -141,6 +155,8 @@ def test_invalid_intent_replies_error_to_sender_only(server):
     first = LoopbackClient(server.port)
     second = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 2)
+    first.recv()
+    second.recv()
 
     first.send_intent({"type": "move", "path": [[9, 9]]})
 
@@ -161,6 +177,7 @@ def test_invalid_intent_replies_error_to_sender_only(server):
 def test_unknown_message_type_replies_error(server):
     client = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 1)
+    client.recv()
 
     client.send({"type": "hello"})
 
@@ -174,6 +191,7 @@ def test_unknown_message_type_replies_error(server):
 def test_broken_frame_replies_protocol_error_and_closes(server):
     client = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 1)
+    client.recv()
 
     client.sock.sendall(b'{"type":}\n')
 
@@ -208,6 +226,7 @@ def test_fifth_client_is_rejected_when_room_is_full():
 def test_stop_closes_client_connections(server):
     client = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 1)
+    client.recv()
 
     server.stop()
 
@@ -229,6 +248,7 @@ def test_combat_attack_intent_goes_through_injected_adapter():
     try:
         client = LoopbackClient(srv.port)
         assert wait_for(lambda: srv.client_count == 1)
+        client.recv()
 
         client.send_intent({"type": "action", "action": "investigate"})
         entering = client.recv()

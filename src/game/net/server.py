@@ -8,6 +8,7 @@ Host 兼任服务器：一条 TCP 连接一个客户端，帧格式见 game.net.
 消息约定：
 - 客户端 → 服务器：``{"type": "intent", "intent": {...}}``（intent 形状同 GameSession.step）
 - 服务器 → 客户端：状态机的 broadcast 快照，或 ``{"type": "error", "message": "..."}``
+- 客户端刚连上时，服务器先补发一条当前对局快照（欢迎广播），让它立刻能渲染状态
 """
 
 from __future__ import annotations
@@ -132,6 +133,7 @@ class Server:
             ).start()
 
     def _serve_client(self, conn):
+        self._send_welcome(conn)
         buffer = b""
         try:
             while not self._closed.is_set():
@@ -173,6 +175,17 @@ class Server:
             self.broadcast(result)
 
     # ---- 发送 ----
+
+    def _send_welcome(self, conn):
+        """新客户端连上后补发当前对局快照，让它立刻能渲染状态。
+
+        与意图广播共用 _turn_lock，避免与结算中的广播交错写同一连接。
+        """
+        snapshot = getattr(self.session, "snapshot", None)
+        if snapshot is None:
+            return
+        with self._turn_lock:
+            self._send(conn, snapshot())
 
     def broadcast(self, message):
         """把一条指令发给所有客户端（服务器不保存随机源状态，只发结算快照）。"""

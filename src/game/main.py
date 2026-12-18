@@ -1,13 +1,17 @@
-"""入口：本地单机对局（联机入口见 issue #10）。
+"""入口：本地单机对局与联机对局。
 
 单机模式用状态机直驱：输入把玩家操作翻译成意图，渲染把状态机广播的快照
 画出来，跑的是与 `net/server.py` 完全相同的 `game.session.GameSession`，
 没有第二份对局逻辑。
 
+联机模式由 Host 开房（`--host`）并运行权威服务器，其他玩家用 `--join`
+加入；Host 自己也以客户端身份连进房间，和远程客户端走同一条
+「发意图 → Host 结算 → 收广播」的路径，同样没有逻辑分叉。
+
 刘雨杰的 ui 模块（pygame 渲染 / 键鼠输入）与 board / combat 尚未接入时，
-`run_single` 的 `read` / `write` 是可注入的 IO 端口，默认用控制台文本适配器；
-地图用事件数据里的 `position` 生成临时全通行地图，战斗结算用占位适配器。
-#11 集成真实模块时只替换这些适配器，状态机与主循环不动。
+`run_single` / `run_online` 的 `read` / `write` 是可注入的 IO 端口，默认用
+控制台文本适配器；地图用事件数据里的 `position` 生成临时全通行地图，
+战斗结算用占位适配器。#11 集成真实模块时只替换这些适配器，主循环不动。
 """
 
 from __future__ import annotations
@@ -15,10 +19,13 @@ from __future__ import annotations
 import argparse
 import random
 import sys
+import threading
 
 from game import config
 from game.character import PlayerCharacter
 from game.event import EventEngine
+from game.net.client import Client, ClientError
+from game.net.server import ERROR, Server
 from game.session import (
     PHASE_COMBAT,
     PHASE_OVER,
@@ -28,6 +35,11 @@ from game.session import (
 )
 
 DEFAULT_CHAPTER = "chapter1"
+DEFAULT_PORT = 8765
+
+# 开房时监听全部网卡，局域网内其他机器才能加入。
+HOST_BIND = "0.0.0.0"
+LOCAL_HOST = "127.0.0.1"
 
 # seat 序 → 职业：1 战士、2 游侠、3 法师、4 医师（同 config.ROLES 定义顺序）。
 ROLE_ORDER = tuple(config.ROLES)
@@ -56,6 +68,9 @@ class PlaceholderResolver:
 
     def resolve(self, action, actor, target):
         if action == "attack":
+            if isinstance(target, PlayerCharacter):
+                # 探索阶段的攻击目标是玩家座位，占位结算不支持，交给入口守卫拦下。
+                return {"log": []}
             return {"log": [self._player_attack(actor, target)]}
         if action == "enemy_turn":
             return {"log": self._enemy_attack(actor, target)}
@@ -152,6 +167,21 @@ def parse_intent(command):
     return None
 
 
+def reject_attack_outside_combat(intent, phase):
+    """攻击只在战斗阶段合法；不合法时返回给玩家看的提示，合法返回 None。"""
+    if intent.get("action") == "attack" and phase != PHASE_COMBAT:
+        return "非法操作：攻击只在战斗阶段可用"
+    return None
+
+
+def parse_address(text, default_port=DEFAULT_PORT):
+    """解析 `<ip>` 或 `<ip>:<port>`；缺省端口用 default_port。"""
+    host, sep, port = text.rpartition(":")
+    if not sep:
+        return text, default_port
+    return host, int(port)
+
+
 def render_view(view, write):
     """把状态机广播快照渲染成文本（ui 模块接入前的默认渲染器）。"""
     write(f"—— {view['phase']} ——")
@@ -194,8 +224,9 @@ def run_single(session, *, read, write):
         if intent is None:
             write(f"无法识别：{command}；{HELP_TEXT}")
             continue
-        if intent.get("action") == "attack" and session.phase != PHASE_COMBAT:
-            write("非法操作：攻击只在战斗阶段可用")
+        rejected = reject_attack_outside_combat(intent, session.phase)
+        if rejected:
+            write(rejected)
             continue
         try:
             view = session.step(intent)
@@ -203,6 +234,102 @@ def run_single(session, *, read, write):
             write(f"非法操作：{exc}")
             continue
         render_view(view, write)
+
+
+def run_online(address, *, read, write):
+    """联机主循环：控制台指令发给 Host 结算，Host 广播由接收线程渲染。
+
+    与单机共用 `parse_intent` / `render_view` / `HELP_TEXT`，只是会话从本地
+    状态机换成「发意图 + 收广播」。返回是否成功加入过房间。
+    """
+    lock = threading.Lock()
+    done = threading.Event()
+    phase = {"current": None}
+
+    def emit(text):
+        with lock:
+            write(text)
+
+    def on_broadcast(message):
+        if message.get("type") == ERROR:
+            emit(f"Host 提示：{message.get('message', '')}")
+            return
+        phase["current"] = message.get("phase")
+        lines = []
+        render_view(message, lines.append)
+        with lock:
+            for line in lines:
+                write(line)
+        if message.get("phase") == PHASE_OVER:
+            done.set()
+
+    def on_disconnect(reason):
+        emit(f"连接断开：{reason}")
+        done.set()
+
+    client = Client(
+        address[0], address[1], on_broadcast=on_broadcast, on_disconnect=on_disconnect
+    )
+    try:
+        client.connect()
+    except OSError as exc:
+        write(f"连接 Host 失败：{exc}")
+        return False
+    emit(f"已加入房间 {address[0]}:{address[1]}")
+    emit(HELP_TEXT)
+
+    try:
+        while not done.is_set():
+            line = read()
+            if line is None:
+                break
+            command = line.strip()
+            if not command:
+                continue
+            if command == "help":
+                emit(HELP_TEXT)
+                continue
+            intent = parse_intent(command)
+            if intent == QUIT:
+                break
+            if intent is None:
+                emit(f"无法识别：{command}；{HELP_TEXT}")
+                continue
+            rejected = reject_attack_outside_combat(intent, phase["current"])
+            if rejected:
+                emit(rejected)
+                continue
+            try:
+                client.send_intent(intent)
+            except ClientError as exc:
+                emit(f"发送失败：{exc}")
+                break
+    finally:
+        client.close()
+    return True
+
+
+def host_game(
+    port=DEFAULT_PORT,
+    *,
+    chapter=DEFAULT_CHAPTER,
+    player_count=2,
+    read,
+    write,
+):
+    """开房：本机运行权威服务器，再以客户端身份加入自己的房间。"""
+    session = build_local_session(chapter, player_count)
+    try:
+        server = Server(session, host=HOST_BIND, port=port).start()
+    except OSError as exc:
+        write(f"无法在端口 {port} 开房：{exc}")
+        return False
+    try:
+        write(f"房间已开启，端口 {server.port}")
+        write(f"其他玩家用 --join <本机 IP>:{server.port} 加入")
+        return run_online((LOCAL_HOST, server.port), read=read, write=write)
+    finally:
+        server.stop()
 
 
 def _console_read():
@@ -214,12 +341,22 @@ def _console_read():
 
 
 def main(argv=None) -> int:
-    """游戏入口：`--single` 启动本地对局。"""
+    """游戏入口：`--single` 本地对局，`--host` 开房，`--join` 加入房间。"""
     parser = argparse.ArgumentParser(
-        prog="game.main", description=f"{config.GAME_NAME} 本地单机对局"
+        prog="game.main",
+        description=f"{config.GAME_NAME}：本地单机或局域网联机对局",
     )
     parser.add_argument(
         "--single", action="store_true", help="本地单机对局（无需网络）"
+    )
+    parser.add_argument(
+        "--host", action="store_true", help="开房：本机作为 Host 并加入对局"
+    )
+    parser.add_argument(
+        "--join", metavar="<ip[:port]>", help="加入 Host，例如 192.168.1.5:8765"
+    )
+    parser.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help=f"开房端口（默认 {DEFAULT_PORT}）"
     )
     parser.add_argument(
         "--chapter", default=DEFAULT_CHAPTER, help="章节 ID（默认 chapter1）"
@@ -229,17 +366,38 @@ def main(argv=None) -> int:
         type=int,
         default=2,
         choices=range(1, len(ROLE_ORDER) + 1),
-        help="本地角色数量（1–4，默认 2）",
+        help="开局角色数量（1–4，默认 2）",
     )
     args = parser.parse_args(argv)
 
-    if not args.single:
+    modes = [args.single, args.host, bool(args.join)]
+    if sum(modes) != 1:
+        if sum(modes) > 1:
+            print("只能选择 --single / --host / --join 之一")
         parser.print_help()
         return 1
 
-    session = build_local_session(args.chapter, args.players)
-    run_single(session, read=_console_read, write=print)
-    return 0
+    if args.single:
+        session = build_local_session(args.chapter, args.players)
+        run_single(session, read=_console_read, write=print)
+        return 0
+
+    if args.host:
+        joined = host_game(
+            args.port,
+            chapter=args.chapter,
+            player_count=args.players,
+            read=_console_read,
+            write=print,
+        )
+        return 0 if joined else 1
+
+    try:
+        address = parse_address(args.join, args.port)
+    except ValueError:
+        print(f"无法解析加入地址：{args.join}（示例：192.168.1.5:8765）")
+        return 1
+    return 0 if run_online(address, read=_console_read, write=print) else 1
 
 
 if __name__ == "__main__":
