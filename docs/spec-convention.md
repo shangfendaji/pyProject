@@ -14,7 +14,7 @@ docs/specs/<仓库名>/<名称>.md
 | --- | --- | --- |
 | 罗铭熙 | shangfendaji | `docs/specs/shangfendaji/` |
 | 丁铭 | Xuflowers | `docs/specs/Xuflowers/` |
-| 刘雨杰 | Willow | `docs/specs/Willow/` |
+| 刘雨杰 | willow-yo | `docs/specs/willow-yo/` |
 | 谢诗祺 | yefan123123 | `docs/specs/yefan123123/` |
 
 例如 `docs/specs/shangfendaji/爬虫.md`、`docs/specs/Xuflowers/数据处理.md`。

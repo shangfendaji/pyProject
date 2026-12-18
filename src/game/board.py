@@ -1,5 +1,5 @@
 """地图与格子模型。
 
 格子携带地形（可通行/阻挡/困难）、调查点（事件 ID）与出生/出口标记；
-地图从 data/ 下 JSON 加载。由刘雨杰负责实现（见 docs/specs/Willow/）。
+地图从 data/ 下 JSON 加载。由刘雨杰负责实现（见 docs/specs/willow-yo/）。
 """
