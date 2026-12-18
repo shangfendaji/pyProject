@@ -43,8 +43,9 @@ HELP_TEXT = (
 class PlaceholderResolver:
     """战斗结算占位适配器。
 
-    combat / enemy（谢诗祺）接入前用固定伤害让单机能跑到胜负；
-    #11 集成真实模块时整体替换，状态机只照常读结算后的 HP。
+    ⚠ 仅为在 combat / enemy（谢诗祺）接入前跑通单机主循环，内含的命中判定与
+    固定伤害不是正式战斗规则：#11 集成真实模块时必须整体删除本类，不要复用为
+    正式结算逻辑。状态机只照常读结算后的 HP。
     """
 
     PLAYER_DAMAGE = 2
@@ -165,7 +166,7 @@ def render_view(view, write):
             f"  seat {player['seat']} {player['name']} 位置 {tuple(player['pos'])}"
             f" 移动力 {player['move_points']} {state}"
         )
-    for entry in view["log"]:
+    for entry in view.get("log", []):
         write(f"  · {entry}")
     if view["phase"] == PHASE_OVER:
         write(f"对局结束：{view['outcome']}")
@@ -192,6 +193,9 @@ def run_single(session, *, read, write):
             return
         if intent is None:
             write(f"无法识别：{command}；{HELP_TEXT}")
+            continue
+        if intent.get("action") == "attack" and session.phase != PHASE_COMBAT:
+            write("非法操作：攻击只在战斗阶段可用")
             continue
         try:
             view = session.step(intent)

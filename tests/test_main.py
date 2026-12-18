@@ -128,6 +128,27 @@ def test_run_single_reports_illegal_intent_and_keeps_playing():
     assert (player.x, player.y) == (0, 0)
 
 
+def test_run_single_rejects_attack_outside_combat_phase():
+    session = GameSession(
+        chapter_id="chapter1", cells=make_cells(), players=[make_player(1)]
+    )
+
+    output = run_script(session, ["attack 1", "quit"])
+
+    assert any(line == "非法操作：攻击只在战斗阶段可用" for line in output)
+    assert session.phase == session_module.PHASE_EXPLORE
+
+
+def test_render_view_tolerates_missing_log():
+    output = []
+
+    main_module.render_view(
+        {"phase": session_module.PHASE_EXPLORE, "players": []}, output.append
+    )
+
+    assert output == [f"—— {session_module.PHASE_EXPLORE} ——"]
+
+
 def test_run_single_plays_explore_combat_and_victory():
     cells = make_cells()
     cells[(1, 0)] = session_module.Cell(event_id="ambush-01")
