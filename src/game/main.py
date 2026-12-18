@@ -12,6 +12,9 @@
 控制台文本适配器；地图用事件数据里的 `position` 生成临时全通行地图。
 战斗结算已接入 `game.combat.CombatResolver`；ui 与 board 尚未接入时，
 #11 集成真实模块只替换这些适配器，主循环不动。
+
+控制台当前不提供 heal / revive 指令（`HELP_TEXT` 与 `parse_intent` 均无）；
+对应的 `GameSession` / `CombatResolver` 分支已实现，入口留待 #11 的 UI。
 """
 
 from __future__ import annotations

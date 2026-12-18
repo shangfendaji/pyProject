@@ -2,6 +2,10 @@
 
 武器决定命中加成、伤害骰与射程，分近战/远程；数据见 config.WEAPONS。
 由谢诗祺负责实现（见 docs/specs/yefan123123/战斗系统.md）。
+
+当前生产战斗路径通过 `PlayerCharacter.hit_bonus` / `damage_dice` 读取
+config.WEAPONS 的数值，暂不调用本模块；射程计算已在此提供，射程强制校验
+待 #11 接入棋盘坐标后启用。
 """
 
 from __future__ import annotations
