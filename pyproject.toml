@@ -1,0 +1,36 @@
+[project]
+name = "pyproject"
+version = "0.1.0"
+description = "新闻4要素：合作制 PvE 回合制桌面游戏（pygame + 局域网联机）"
+authors = [
+    { name = "罗铭熙", email = "shangfendaji@users.noreply.github.com" },
+    { name = "丁铭", email = "Xuflowers@users.noreply.github.com" },
+    { name = "刘雨杰", email = "Willow@users.noreply.github.com" },
+    { name = "谢诗祺", email = "yefan123123@users.noreply.github.com" },
+]
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+
+dependencies = [
+    "pygame>=2.5.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+pyproject = "game.main:main"
+
+[build-system]
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.poetry]
+packages = [{ include = "game", from = "src" }]
