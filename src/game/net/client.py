@@ -50,11 +50,25 @@ class Client:
     # ---- 生命周期 ----
 
     def connect(self):
-        """连接 Host 并开始后台接收广播。"""
-        if self._sock is not None:
-            raise ClientError("客户端已连接")
+        """连接 Host 并开始后台接收广播。
+
+        一个实例一次生命周期：close() 或断线之后不能再 connect()，
+        需要重连请新建实例。
+        """
+        with self._lifecycle_lock:
+            if self._closed.is_set():
+                raise ClientError("客户端已关闭，需新建实例")
+            if self._sock is not None:
+                raise ClientError("客户端已连接")
+
         sock = socket.create_connection((self.host, self.port))
-        self._sock = sock
+
+        with self._lifecycle_lock:
+            # 建连期间可能已被 close()，别再挂上一个永远不会被读的连接。
+            if self._closed.is_set():
+                self._close_socket(sock)
+                raise ClientError("客户端已关闭，需新建实例")
+            self._sock = sock
         self._reader = threading.Thread(
             target=self._read_loop, args=(sock,), name="game-client-recv", daemon=True
         )

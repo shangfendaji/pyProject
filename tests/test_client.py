@@ -67,6 +67,17 @@ def test_connect_and_receive_broadcast(server):
     client.close()
 
 
+def test_connect_after_close_raises(server):
+    client = Client(server.host, server.port).connect()
+    assert wait_for(lambda: server.client_count == 1)
+
+    client.close()
+    assert wait_for(lambda: server.client_count == 0)
+
+    with pytest.raises(ClientError):
+        client.connect()
+
+
 def test_send_intent_before_connect_raises():
     client = Client("127.0.0.1", 1)
 
