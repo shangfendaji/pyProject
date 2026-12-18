@@ -56,11 +56,15 @@ def test_connect_and_receive_broadcast(server):
     received = []
     client = Client(server.host, server.port, on_broadcast=received.append).connect()
     assert wait_for(lambda: server.client_count == 1)
+    # 连上后服务器先补发当前对局快照。
+    assert wait_for(lambda: len(received) == 1)
+    assert received[0]["type"] == "broadcast"
+    assert received[0]["current_seat"] == 1
 
     client.send_intent({"type": "end_turn"})
 
-    assert wait_for(lambda: len(received) == 1)
-    message = received[0]
+    assert wait_for(lambda: len(received) == 2)
+    message = received[1]
     assert message["type"] == "broadcast"
     assert message["phase"] == session_module.PHASE_EXPLORE
     assert message["current_seat"] == 2
@@ -98,11 +102,12 @@ def test_error_reply_is_delivered_to_client(server):
     received = []
     client = Client(server.host, server.port, on_broadcast=received.append).connect()
     assert wait_for(lambda: server.client_count == 1)
+    assert wait_for(lambda: len(received) == 1)
 
     client.send_intent({"type": "move", "path": [[9, 9]]})
 
-    assert wait_for(lambda: len(received) == 1)
-    assert received[0]["type"] == "error"
+    assert wait_for(lambda: len(received) == 2)
+    assert received[1]["type"] == "error"
     client.close()
 
 

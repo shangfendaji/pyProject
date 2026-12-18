@@ -569,6 +569,22 @@ def test_snapshot_describes_initial_state_without_stepping():
     assert game.move_points == {1: 3}
 
 
+def test_explore_phase_rejects_attack():
+    players = [make_player(seat=1), make_player(seat=2, x=1, y=1)]
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=make_cells(),
+        players=players,
+        resolver=FakeResolver(),
+    )
+
+    with pytest.raises(SessionError):
+        game.step({"type": "action", "action": "attack", "target": 2})
+
+    assert game.current_seat == 1
+    assert players[1].hp == players[1].max_hp
+
+
 def test_state_machine_imports_neither_pygame_nor_socket():
     source = Path(session_module.__file__).read_text(encoding="utf-8")
 

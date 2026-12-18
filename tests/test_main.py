@@ -135,7 +135,7 @@ def test_run_single_rejects_attack_outside_combat_phase():
 
     output = run_script(session, ["attack 1", "quit"])
 
-    assert any(line == "非法操作：攻击只在战斗阶段可用" for line in output)
+    assert any("非法操作：探索阶段不能攻击" in line for line in output)
     assert session.phase == session_module.PHASE_EXPLORE
 
 
