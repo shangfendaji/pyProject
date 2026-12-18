@@ -3,6 +3,7 @@
 包结构（src 布局，见 pyproject.toml 的 packages 配置）：
 
     game.main       入口与 pygame 主循环
+    game.session    对局状态机（回合轮转与阶段编排）
     game.config     常量与数值配置
     game.dice       NdX 骰子（d6/d20）
     game.board      地图与格子模型
