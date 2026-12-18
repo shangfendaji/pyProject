@@ -22,9 +22,6 @@ OUTCOME_LOSE = "失败"
 SIDE_PLAYERS = "玩家"
 SIDE_ENEMIES = "敌人"
 
-# config.ENEMIES 里作为 Boss 的敌人名：击败它即判胜。
-BOSS_ENEMY = "Boss"
-
 
 @dataclass(frozen=True)
 class Cell:
@@ -68,7 +65,6 @@ class GameSession:
         self.rng = rng
         self.phase = PHASE_EXPLORE
         self.log = []
-        self.pending_spawn = None
         self.enemies = []
         self.active_side = SIDE_PLAYERS
         self.outcome = None
@@ -165,7 +161,6 @@ class GameSession:
         self.enemies = [self._make_enemy(name) for name in enemy_names]
         self.phase = PHASE_COMBAT
         self.active_side = SIDE_PLAYERS
-        self.pending_spawn = None
         # 战斗阶段不移动，清掉探索阶段残留的移动力快照。
         self.move_points.clear()
 
@@ -175,7 +170,9 @@ class GameSession:
         if template is None:
             raise SessionError(f"未知敌人：{name}")
         hp = template["hp"]
-        return EnemyState(name=name, hp=hp, max_hp=hp, boss=name == BOSS_ENEMY)
+        return EnemyState(
+            name=name, hp=hp, max_hp=hp, boss=template.get("boss", False)
+        )
 
     def _handle_resolve(self, player, action, target_seat, finish):
         if self.resolver is None:

@@ -237,7 +237,6 @@ def test_combat_event_switches_phase_and_keeps_turn():
 
     assert game.phase == session_module.PHASE_COMBAT
     assert [enemy.name for enemy in game.enemies] == ["杂兵", "杂兵"]
-    assert game.pending_spawn is None
     assert game.active_side == session_module.SIDE_PLAYERS
     assert game.current_seat == 1
     assert result["phase"] == session_module.PHASE_COMBAT
@@ -266,7 +265,7 @@ def test_reward_event_with_empty_spawn_stays_in_explore():
     game.step({"type": "action", "action": "investigate"})
 
     assert game.phase == session_module.PHASE_EXPLORE
-    assert game.pending_spawn is None
+    assert game.enemies == []
 
 
 def test_investigate_without_event_engine_is_rejected():
