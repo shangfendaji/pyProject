@@ -66,6 +66,8 @@ class GameSession:
 
     def step(self, intent):
         """处理一条玩家意图，返回广播给所有客户端的结果。"""
+        if self.phase != PHASE_EXPLORE:
+            raise SessionError(f"当前处于{self.phase}，不能执行探索指令")
         kind = intent.get("type")
         if kind == "move":
             return self._handle_move(intent)
@@ -88,12 +90,12 @@ class GameSession:
         cell = self.cells.get(player.pos)
         if cell is None or not cell.event_id:
             raise SessionError(f"此处没有可调查的调查点：{player.pos}")
-        if player.pos in self.consumed_points:
+        point = (player.pos, cell.event_id)
+        if point in self.consumed_points:
             raise SessionError(f"调查点已调查过：{player.pos}")
         if self.event_engine is None:
             raise SessionError("事件引擎未接入")
 
-        self.consumed_points.add(player.pos)
         result = self.event_engine.run(
             cell.event_id,
             {
@@ -103,6 +105,7 @@ class GameSession:
                 "rng": self.rng,
             },
         )
+        self.consumed_points.add(point)
         log = [f"{player.name} 调查了 {player.pos}"]
         log.extend(getattr(result, "log", None) or [])
 
@@ -118,8 +121,8 @@ class GameSession:
         if self.resolver is None:
             raise SessionError("战斗结算未接入")
         target = self._player_by_seat(target_seat)
-        if action in ("heal", "revive") and target is None:
-            raise SessionError(f"{action} 需要指定队友：{target_seat}")
+        if target is None:
+            raise SessionError(f"{action} 需要指定目标：{target_seat}")
         if action == "revive" and not target.downed:
             raise SessionError(f"复活目标未倒地：{target_seat}")
 

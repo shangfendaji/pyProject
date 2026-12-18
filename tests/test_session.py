@@ -261,3 +261,76 @@ def test_state_machine_imports_neither_pygame_nor_socket():
 
     assert "import pygame" not in source
     assert "import socket" not in source
+
+
+def test_combat_phase_rejects_explore_intents():
+    cells = make_cells()
+    cells[(0, 0)] = session_module.Cell(event_id="ambush-01")
+    engine = FakeEventEngine(
+        {"ambush-01": FakeEventResult(spawn_request={"enemy": "杂兵", "count": 1})}
+    )
+    players = [FakePlayer(seat=0, pos=(0, 0)), FakePlayer(seat=1, pos=(1, 1))]
+    game = GameSession(
+        chapter_id="chapter1", cells=cells, players=players, event_engine=engine
+    )
+    game.step({"type": "action", "action": "investigate"})
+
+    with pytest.raises(SessionError):
+        game.step({"type": "move", "path": [[1, 0]]})
+    with pytest.raises(SessionError):
+        game.step({"type": "end_turn"})
+
+
+def test_attack_requires_a_target():
+    players = [FakePlayer(seat=0, pos=(0, 0)), FakePlayer(seat=1, pos=(1, 1))]
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=make_cells(),
+        players=players,
+        resolver=FakeResolver(),
+    )
+
+    with pytest.raises(SessionError):
+        game.step({"type": "action", "action": "attack"})
+
+
+def test_investigation_point_is_keyed_by_event_not_position():
+    cells = make_cells()
+    cells[(0, 0)] = session_module.Cell(event_id="trap-01")
+    engine = FakeEventEngine()
+    players = [FakePlayer(seat=0, pos=(0, 0)), FakePlayer(seat=1, pos=(1, 1))]
+    game = GameSession(
+        chapter_id="chapter1", cells=cells, players=players, event_engine=engine
+    )
+
+    game.step({"type": "action", "action": "investigate"})
+    game.cells[(0, 0)] = session_module.Cell(event_id="reward-02")
+    game.step({"type": "end_turn"})
+    game.step({"type": "action", "action": "investigate"})
+
+    assert [call[0] for call in engine.calls] == ["trap-01", "reward-02"]
+
+
+class ExplodingEventEngine(FakeEventEngine):
+    def run(self, event_id, context):
+        self.calls.append((event_id, context))
+        raise RuntimeError("事件结算失败")
+
+
+def test_failed_event_does_not_consume_investigation_point():
+    cells = make_cells()
+    cells[(0, 0)] = session_module.Cell(event_id="trap-01")
+    engine = ExplodingEventEngine()
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[FakePlayer(seat=0, pos=(0, 0))],
+        event_engine=engine,
+    )
+
+    with pytest.raises(RuntimeError):
+        game.step({"type": "action", "action": "investigate"})
+    with pytest.raises(RuntimeError):
+        game.step({"type": "action", "action": "investigate"})
+
+    assert len(engine.calls) == 2
