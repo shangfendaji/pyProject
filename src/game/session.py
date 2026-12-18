@@ -105,6 +105,10 @@ class GameSession:
             return self._step_combat(intent)
         return self._step_explore(intent)
 
+    def snapshot(self):
+        """当前对局快照（不结算指令），形状与 step 返回的广播一致。"""
+        return self._broadcast([])
+
     def _step_explore(self, intent):
         kind = intent.get("type")
         if kind == "move":
