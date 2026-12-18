@@ -55,7 +55,10 @@ class Server:
     # ---- 生命周期 ----
 
     def start(self):
-        """绑定端口、开始监听并接受客户端连接。"""
+        """绑定端口、开始监听并接受客户端连接。
+
+        一个实例一次生命周期：stop() 之后不能再 start()，需要重启请新建实例。
+        """
         if self._closed.is_set():
             raise RuntimeError("服务器已停止，不能重复启动")
         if self._listener is not None:
@@ -73,7 +76,7 @@ class Server:
         return self
 
     def stop(self):
-        """关闭监听与全部客户端连接（可重复调用）。"""
+        """关闭监听与全部客户端连接（可重复调用；停止后实例不可再启动）。"""
         if self._closed.is_set():
             return
         self._closed.set()

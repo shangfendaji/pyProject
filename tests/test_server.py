@@ -10,6 +10,7 @@ import pytest
 
 from game import session as session_module
 from game.character import PlayerCharacter
+from game.event import EventResult
 from game.net import protocol
 from game.net.server import Server
 from game.session import GameSession
@@ -36,6 +37,18 @@ class StubResolver:
     def resolve(self, action, actor, target):
         self.calls.append((action, actor, target))
         return {"log": []}
+
+
+class StubCombatEventEngine:
+    """事件桩：调查即触发一场遭遇战，签名与 EventEngine.run 一致。"""
+
+    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+        return EventResult(
+            event_id=event_id,
+            title=event_id,
+            kind="combat",
+            spawn_request={"enemies": ["杂兵"]},
+        )
 
 
 def make_session(players=None):
@@ -202,15 +215,31 @@ def test_stop_closes_client_connections(server):
     client.close()
 
 
-def test_combat_intents_go_through_injected_adapter(server):
-    client = LoopbackClient(server.port)
-    assert wait_for(lambda: server.client_count == 1)
+def test_combat_attack_intent_goes_through_injected_adapter():
+    cells = make_cells()
+    cells[(0, 0)] = session_module.Cell(event_id="ambush-01")
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[make_player(1), make_player(2, x=1, y=1)],
+        event_engine=StubCombatEventEngine(),
+        resolver=StubResolver(),
+    )
+    srv = Server(session, port=0).start()
+    try:
+        client = LoopbackClient(srv.port)
+        assert wait_for(lambda: srv.client_count == 1)
 
-    client.send_intent({"type": "action", "action": "heal", "target": 2})
+        client.send_intent({"type": "action", "action": "investigate"})
+        entering = client.recv()
+        assert entering["phase"] == session_module.PHASE_COMBAT
 
-    broadcast = client.recv()
+        client.send_intent({"type": "action", "action": "attack", "target": 0})
+        attacked = client.recv()
 
-    players = server.session.players
-    assert broadcast["type"] == "broadcast"
-    assert server.session.resolver.calls == [("heal", players[0], players[1])]
-    client.close()
+        assert attacked["type"] == "broadcast"
+        assert attacked["phase"] == session_module.PHASE_COMBAT
+        assert session.resolver.calls == [("attack", session.players[0], session.enemies[0])]
+        client.close()
+    finally:
+        srv.stop()
