@@ -11,8 +11,12 @@ poetry 2.5.3 不再内置 export 命令，离线环境也装不上 poetry-plugin
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10：标准库没有 tomllib，用 dev 依赖里锁定的 tomli
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "poetry.lock"
