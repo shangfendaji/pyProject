@@ -8,10 +8,10 @@
 加入；Host 自己也以客户端身份连进房间，和远程客户端走同一条
 「发意图 → Host 结算 → 收广播」的路径，同样没有逻辑分叉。
 
-刘雨杰的 ui 模块（pygame 渲染 / 键鼠输入）与 board / combat 尚未接入时，
 `run_single` / `run_online` 的 `read` / `write` 是可注入的 IO 端口，默认用
-控制台文本适配器；地图用事件数据里的 `position` 生成临时全通行地图，
-战斗结算用占位适配器。#11 集成真实模块时只替换这些适配器，主循环不动。
+控制台文本适配器；地图用事件数据里的 `position` 生成临时全通行地图。
+战斗结算已接入 `game.combat.CombatResolver`；ui 与 board 尚未接入时，
+#11 集成真实模块只替换这些适配器，主循环不动。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import threading
 
 from game import config
 from game.character import PlayerCharacter
+from game.combat import CombatResolver
 from game.event import EventEngine
 from game.net.client import Client, ClientError
 from game.net.server import ERROR, Server
@@ -50,45 +51,6 @@ HELP_TEXT = (
     "指令：move <x> <y>（走到相邻格）、investigate（调查当前格）、"
     "attack <敌人序号>、end（结束回合）、quit（退出）"
 )
-
-
-class PlaceholderResolver:
-    """战斗结算占位适配器。
-
-    ⚠ 仅为在 combat / enemy（谢诗祺）接入前跑通单机主循环，内含的命中判定与
-    固定伤害不是正式战斗规则：#11 集成真实模块时必须整体删除本类，不要复用为
-    正式结算逻辑。状态机只照常读结算后的 HP。
-    """
-
-    PLAYER_DAMAGE = 2
-    ENEMY_DAMAGE = 1
-
-    def __init__(self, rng=None):
-        self.rng = rng or random.Random()
-
-    def resolve(self, action, actor, target):
-        if action == "attack":
-            return {"log": [self._player_attack(actor, target)]}
-        if action == "enemy_turn":
-            return {"log": self._enemy_attack(actor, target)}
-        return {"log": []}
-
-    def _player_attack(self, player, enemy):
-        ac = config.ENEMIES[enemy.name]["ac"]
-        if self.rng.randint(1, 20) + player.hit_bonus < ac:
-            return f"{player.name} 未命中 {enemy.name}"
-        enemy.hp = max(0, enemy.hp - self.PLAYER_DAMAGE)
-        return f"{player.name} 命中 {enemy.name}，造成 {self.PLAYER_DAMAGE} 点伤害"
-
-    def _enemy_attack(self, enemy, players):
-        player = next((item for item in players if not item.down), None)
-        if player is None:
-            return []
-        attack = config.ENEMIES[enemy.name]["attack"]
-        if self.rng.randint(1, 20) + attack < player.ac:
-            return [f"{enemy.name} 未命中 {player.name}"]
-        player.take_damage(self.ENEMY_DAMAGE)
-        return [f"{enemy.name} 命中 {player.name}，造成 {self.ENEMY_DAMAGE} 点伤害"]
 
 
 def build_players(count=2):
@@ -124,7 +86,7 @@ def build_placeholder_cells(events):
 def build_local_session(
     chapter=DEFAULT_CHAPTER, player_count=2, *, rng=None, cells=None
 ):
-    """装配一局本地对局：事件引擎读 data/events，地图与战斗结算用占位适配器。"""
+    """装配一局本地对局：事件引擎读 data/events，地图暂时使用占位适配器。"""
     rng = rng or random.Random()
     engine = EventEngine(chapter, rng=rng)
     return GameSession(
@@ -132,7 +94,7 @@ def build_local_session(
         cells=build_placeholder_cells(engine.events) if cells is None else cells,
         players=build_players(player_count),
         event_engine=engine,
-        resolver=PlaceholderResolver(rng),
+        resolver=CombatResolver(rng),
         rng=rng,
     )
 
