@@ -68,9 +68,6 @@ class PlaceholderResolver:
 
     def resolve(self, action, actor, target):
         if action == "attack":
-            if isinstance(target, PlayerCharacter):
-                # 探索阶段的攻击目标是玩家座位，占位结算不支持，交给入口守卫拦下。
-                return {"log": []}
             return {"log": [self._player_attack(actor, target)]}
         if action == "enemy_turn":
             return {"log": self._enemy_attack(actor, target)}
@@ -167,15 +164,8 @@ def parse_intent(command):
     return None
 
 
-def reject_attack_outside_combat(intent, phase):
-    """攻击只在战斗阶段合法；不合法时返回给玩家看的提示，合法返回 None。"""
-    if intent.get("action") == "attack" and phase != PHASE_COMBAT:
-        return "非法操作：攻击只在战斗阶段可用"
-    return None
-
-
 def parse_address(text, default_port=DEFAULT_PORT):
-    """解析 `<ip>` 或 `<ip>:<port>`；缺省端口用 default_port。"""
+    """解析 `<ip>` 或 `<ip>:<port>`；缺省端口用 default_port。仅支持 IPv4。"""
     host, sep, port = text.rpartition(":")
     if not sep:
         return text, default_port
@@ -224,10 +214,6 @@ def run_single(session, *, read, write):
         if intent is None:
             write(f"无法识别：{command}；{HELP_TEXT}")
             continue
-        rejected = reject_attack_outside_combat(intent, session.phase)
-        if rejected:
-            write(rejected)
-            continue
         try:
             view = session.step(intent)
         except SessionError as exc:
@@ -240,11 +226,11 @@ def run_online(address, *, read, write):
     """联机主循环：控制台指令发给 Host 结算，Host 广播由接收线程渲染。
 
     与单机共用 `parse_intent` / `render_view` / `HELP_TEXT`，只是会话从本地
-    状态机换成「发意图 + 收广播」。返回是否成功加入过房间。
+    状态机换成「发意图 + 收广播」。合法性与阶段约束全由 Host 的状态机判定，
+    客户端不自行拦截。返回是否成功加入过房间。
     """
     lock = threading.Lock()
     done = threading.Event()
-    phase = {"current": None}
 
     def emit(text):
         with lock:
@@ -254,7 +240,6 @@ def run_online(address, *, read, write):
         if message.get("type") == ERROR:
             emit(f"Host 提示：{message.get('message', '')}")
             return
-        phase["current"] = message.get("phase")
         lines = []
         render_view(message, lines.append)
         with lock:
@@ -294,10 +279,6 @@ def run_online(address, *, read, write):
                 break
             if intent is None:
                 emit(f"无法识别：{command}；{HELP_TEXT}")
-                continue
-            rejected = reject_attack_outside_combat(intent, phase["current"])
-            if rejected:
-                emit(rejected)
                 continue
             try:
                 client.send_intent(intent)

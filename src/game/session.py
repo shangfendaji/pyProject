@@ -124,10 +124,12 @@ class GameSession:
         action = intent.get("action")
         if action == "investigate":
             return self._handle_investigate(player)
-        if action in ("attack", "heal", "revive"):
+        if action in ("heal", "revive"):
             return self._handle_resolve(
                 player, action, intent.get("target"), self._finish_turn
             )
+        if action == "attack":
+            raise SessionError("探索阶段不能攻击")
         raise SessionError(f"未知行动：{action}")
 
     def _handle_investigate(self, player):

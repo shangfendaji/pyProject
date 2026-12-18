@@ -135,23 +135,8 @@ def test_run_single_rejects_attack_outside_combat_phase():
 
     output = run_script(session, ["attack 1", "quit"])
 
-    assert any(line == "非法操作：攻击只在战斗阶段可用" for line in output)
+    assert any("非法操作：探索阶段不能攻击" in line for line in output)
     assert session.phase == session_module.PHASE_EXPLORE
-
-
-def test_placeholder_resolver_ignores_attack_on_player_target():
-    players = [make_player(1), make_player(2, x=1, y=1)]
-    session = GameSession(
-        chapter_id="chapter1",
-        cells=make_cells(),
-        players=players,
-        resolver=main_module.PlaceholderResolver(),
-    )
-
-    result = session.step({"type": "action", "action": "attack", "target": 2})
-
-    assert result["type"] == "broadcast"
-    assert players[1].hp == players[1].max_hp
 
 
 def test_render_view_tolerates_missing_log():

@@ -14,6 +14,7 @@ import pytest
 from game import main as main_module
 from game import session as session_module
 from game.character import PlayerCharacter
+from game.net.client import Client
 from game.net.server import Server
 from game.session import GameSession
 
@@ -70,22 +71,22 @@ def test_parse_address_defaults_and_explicit_port():
         main_module.parse_address("192.168.1.5:abc")
 
 
-def test_attack_is_rejected_outside_combat_phase():
-    intent = {"type": "action", "action": "attack", "target": 0}
+def test_host_rejects_explore_attack_and_keeps_turn():
+    server = Server(make_session(), port=0).start()
+    received = []
+    client = Client(server.host, server.port, on_broadcast=received.append).connect()
+    try:
+        assert wait_until(lambda: len(received) == 1)  # 欢迎快照
 
-    assert main_module.reject_attack_outside_combat(
-        intent, session_module.PHASE_EXPLORE
-    )
-    assert (
-        main_module.reject_attack_outside_combat(intent, session_module.PHASE_COMBAT)
-        is None
-    )
-    assert (
-        main_module.reject_attack_outside_combat(
-            {"type": "end_turn"}, session_module.PHASE_EXPLORE
-        )
-        is None
-    )
+        client.send_intent({"type": "action", "action": "attack", "target": 2})
+
+        assert wait_until(lambda: len(received) == 2)
+        assert received[1]["type"] == "error"
+        assert "探索阶段不能攻击" in received[1]["message"]
+        assert server.session.current_seat == 1
+    finally:
+        client.close()
+        server.stop()
 
 
 def test_two_clients_receive_the_same_broadcast():
