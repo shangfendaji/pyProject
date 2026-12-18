@@ -554,6 +554,21 @@ def test_explore_move_then_combat_to_victory_is_reproducible():
     assert first[-1]["outcome"] == session_module.OUTCOME_WIN
 
 
+def test_snapshot_describes_initial_state_without_stepping():
+    players = [make_player(seat=1), make_player(seat=2, x=1, y=1)]
+    game = GameSession(chapter_id="chapter1", cells=make_cells(), players=players)
+
+    snapshot = game.snapshot()
+
+    assert snapshot["type"] == "broadcast"
+    assert snapshot["phase"] == session_module.PHASE_EXPLORE
+    assert snapshot["current_seat"] == 1
+    assert [p["seat"] for p in snapshot["players"]] == [1, 2]
+    assert snapshot["log"] == []
+    assert game.log == []
+    assert game.move_points == {1: 3}
+
+
 def test_state_machine_imports_neither_pygame_nor_socket():
     source = Path(session_module.__file__).read_text(encoding="utf-8")
 
