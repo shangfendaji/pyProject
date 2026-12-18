@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from game import config
 from game import session as session_module
@@ -26,14 +25,23 @@ MUTED = (110, 110, 110)
 ACCENT = (17, 85, 204)
 DANGER = (170, 40, 40)
 PLAYER_COLOR = (30, 110, 210)
-ENEMY_COLOR = (180, 60, 50)
 BUTTON_COLOR = (200, 200, 190)
 PANEL_BG = (255, 255, 250)
+MARKER_SYMBOLS = {
+    board_module.MARKER_SPAWN: "S",
+    board_module.MARKER_EXIT: "E",
+}
 
-# 面板里固定预留的名额，和布局的静态计算结果保持一致。
+# 面板里固定预留的名额；实际渲染/点击按「至少这么多、按快照数量放大」计算。
 ENEMY_SLOTS = 4
 PLAYER_SLOTS = 4
+ENEMY_ROW_HEIGHT = 26
+PLAYER_ROW_HEIGHT = 24
 LOG_LINES = 6
+LOG_LINE_HEIGHT = 20
+BUTTON_HEIGHT = 32
+HEADER_HEIGHT = 44
+PLAYER_LABEL_GAP = 24
 
 
 @dataclass(frozen=True)
@@ -57,24 +65,37 @@ class Layout:
     log_y: int
 
 
-def make_layout(chapter_map, *, tile_size=48, margin=16, panel_width=300) -> Layout:
-    """按地图尺寸计算布局；渲染与输入共用同一份布局。"""
+def make_layout(
+    chapter_map,
+    *,
+    tile_size=48,
+    margin=16,
+    panel_width=300,
+    enemy_rows=ENEMY_SLOTS,
+    player_rows=PLAYER_SLOTS,
+) -> Layout:
+    """按地图尺寸与面板行数计算布局；渲染与输入共用同一份布局。
+
+    面板行数默认按预留名额算；拿快照渲染/输入时应改用 ``layout_for_view``，
+    它会按实际敌人/玩家数量放大，避免超出预留名额的行重叠。
+    """
     # 顶部预留状态行（阶段 / 当前玩家 / 移动力），地图从它下面开始。
-    header = 44
     map_x = margin
-    map_y = margin + header
+    map_y = margin + HEADER_HEIGHT
     map_width = chapter_map.width * tile_size
     map_height = chapter_map.height * tile_size
     panel_x = map_x + map_width + margin
 
-    enemy_rows_y = margin + header
-    player_rows_y = enemy_rows_y + ENEMY_SLOTS * 26 + 24
-    button_y = player_rows_y + PLAYER_SLOTS * 24 + 12
-    log_y = button_y + 32 + 16
+    enemy_rows_y = margin + HEADER_HEIGHT
+    player_rows_y = (
+        enemy_rows_y + enemy_rows * ENEMY_ROW_HEIGHT + PLAYER_LABEL_GAP
+    )
+    button_y = player_rows_y + player_rows * PLAYER_ROW_HEIGHT + 12
+    log_y = button_y + BUTTON_HEIGHT + 16
 
     height = max(
         map_y + map_height + margin,
-        log_y + LOG_LINES * 20 + 32 + margin,
+        log_y + LOG_LINES * LOG_LINE_HEIGHT + 32 + margin,
     )
     return Layout(
         tile_size=tile_size,
@@ -87,12 +108,33 @@ def make_layout(chapter_map, *, tile_size=48, margin=16, panel_width=300) -> Lay
         width=panel_x + panel_width + margin,
         height=height,
         enemy_rows_y=enemy_rows_y,
-        enemy_row_height=26,
+        enemy_row_height=ENEMY_ROW_HEIGHT,
         player_rows_y=player_rows_y,
-        player_row_height=24,
-        end_turn_rect=(panel_x, button_y, panel_width, 32),
+        player_row_height=PLAYER_ROW_HEIGHT,
+        end_turn_rect=(panel_x, button_y, panel_width, BUTTON_HEIGHT),
         log_y=log_y,
     )
+
+
+def layout_for_view(chapter_map, view, **kwargs) -> Layout:
+    """按快照里实际敌人/玩家数量放大面板预留行数，避免第 5 行起重叠。"""
+    return make_layout(
+        chapter_map,
+        enemy_rows=max(ENEMY_SLOTS, len(view.get("enemies", []))),
+        player_rows=max(PLAYER_SLOTS, len(view.get("players", []))),
+        **kwargs,
+    )
+
+
+def player_by_seat(view, seat):
+    for player in view.get("players", []):
+        if player.get("seat") == seat:
+            return player
+    return None
+
+
+def current_player(view):
+    return player_by_seat(view, view.get("current_seat"))
 
 
 def enemy_row_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
@@ -125,10 +167,10 @@ def _tile_rect(x: int, y: int, layout: Layout):
 
 
 def _draw_map(canvas, chapter_map, view, layout: Layout):
-    player_by_pos = {}
+    players_by_pos = {}
     for player in view.get("players", []):
         pos = player.get("pos", [0, 0])
-        player_by_pos[(pos[0], pos[1])] = player
+        players_by_pos.setdefault((pos[0], pos[1]), []).append(player)
 
     for (x, y), cell in chapter_map.cells.items():
         rx, ry, rw, rh = _tile_rect(x, y, layout)
@@ -136,26 +178,45 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
         canvas.rect(rx, ry, rw, rh, fill, TILE_OUTLINE)
         if cell.event_id:
             canvas.text(rx + 13, ry + 11, "?", ACCENT, size=20)
-        if board_module.MARKER_SPAWN in cell.markers:
-            canvas.text(rx + 4, ry + rh - 18, "S", MUTED, size=12)
-        if board_module.MARKER_EXIT in cell.markers:
-            canvas.text(rx + 4, ry + rh - 18, "E", MUTED, size=12)
-        player = player_by_pos.get((x, y))
-        if player is not None:
-            canvas.rect(
-                rx + 6, ry + 6, rw - 12, rh - 12, PLAYER_COLOR, None
+        for row, marker in enumerate(cell.markers):
+            canvas.text(
+                rx + 4,
+                ry + rh - 18 - row * 14,
+                MARKER_SYMBOLS.get(marker, marker),
+                MUTED,
+                size=12,
             )
-            canvas.text(rx + 9, ry + 6, player.get("name", "?"), (255, 255, 255), size=12)
+        players = players_by_pos.get((x, y), [])
+        for index, player in enumerate(players):
+            # 同格多人时错开叠放，保证每个人都与站位可见。
+            offset = index * 5
+            canvas.rect(
+                rx + 6 + offset,
+                ry + 6 + offset,
+                rw - 12 - offset,
+                rh - 12 - offset,
+                PLAYER_COLOR,
+                None,
+            )
+            canvas.text(
+                rx + 9 + offset,
+                ry + 6 + offset,
+                player.get("name", "?"),
+                (255, 255, 255),
+                size=12,
+            )
 
 
 def _draw_status(canvas, view, layout: Layout):
     phase = view.get("phase", "")
-    current_seat = view.get("current_seat")
-    players = view.get("players", [])
-    current = next(
-        (player for player in players if player.get("seat") == current_seat), None
+    current = current_player(view)
+    canvas.text(
+        layout.map_x,
+        layout.map_y - HEADER_HEIGHT,
+        f"阶段：{phase}",
+        TEXT_COLOR,
+        size=20,
     )
-    canvas.text(layout.map_x, layout.map_y - 44, f"阶段：{phase}", TEXT_COLOR, size=20)
     if current is not None:
         canvas.text(
             layout.map_x,
@@ -228,7 +289,7 @@ def _draw_panel(canvas, view, layout: Layout):
     for offset, entry in enumerate(view.get("log", [])[-LOG_LINES:]):
         canvas.text(
             layout.panel_x,
-            layout.log_y + offset * 20,
+            layout.log_y + offset * LOG_LINE_HEIGHT,
             str(entry),
             MUTED,
             size=13,
@@ -238,7 +299,7 @@ def _draw_panel(canvas, view, layout: Layout):
         outcome = view.get("outcome")
         canvas.text(
             layout.panel_x,
-            layout.log_y + LOG_LINES * 20 + 4,
+            layout.log_y + LOG_LINES * LOG_LINE_HEIGHT + 4,
             f"对局结束：{outcome}",
             DANGER,
             size=20,
@@ -248,7 +309,7 @@ def _draw_panel(canvas, view, layout: Layout):
 def render(canvas, view, chapter_map, *, layout=None) -> Layout:
     """把快照画到画布上；返回实际使用的布局（输入层可复用）。"""
     if layout is None:
-        layout = make_layout(chapter_map)
+        layout = layout_for_view(chapter_map, view)
     canvas.clear(BACKGROUND)
     _draw_status(canvas, view, layout)
     _draw_map(canvas, chapter_map, view, layout)
@@ -258,8 +319,6 @@ def render(canvas, view, chapter_map, *, layout=None) -> Layout:
 
 def render_notice(canvas, text, *, layout=None, title=None):
     """在画布上画错误 / 断线提示（联机入口用）。"""
-    width = layout.width if layout is not None else 480
-    height = layout.height if layout is not None else 160
     canvas.clear(BACKGROUND)
     if title:
         canvas.text(24, 24, title, TEXT_COLOR, size=22)

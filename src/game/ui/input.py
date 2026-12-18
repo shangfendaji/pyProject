@@ -24,14 +24,6 @@ KEY_DELTAS = {
 }
 
 
-def _current_player(view):
-    current_seat = view.get("current_seat")
-    for player in view.get("players", []):
-        if player.get("seat") == current_seat:
-            return player
-    return None
-
-
 def _inside(rect, x, y):
     rx, ry, rw, rh = rect
     return rx <= x < rx + rw and ry <= y < ry + rh
@@ -45,17 +37,10 @@ def _move_intent(player, x, y):
 
 
 def _player_action_intent(view, target_seat):
-    current = _current_player(view)
+    current = render.current_player(view)
     if current is None or target_seat == current.get("seat"):
         return None
-    target = next(
-        (
-            player
-            for player in view.get("players", [])
-            if player.get("seat") == target_seat
-        ),
-        None,
-    )
+    target = render.player_by_seat(view, target_seat)
     if target is None:
         return None
     action = "revive" if target.get("downed") else "heal"
@@ -65,7 +50,7 @@ def _player_action_intent(view, target_seat):
 def handle_click(position, view, chapter_map, *, layout=None):
     """鼠标点击 → 意图；点击未命中任何可操作目标时返回 None。"""
     if layout is None:
-        layout = render.make_layout(chapter_map)
+        layout = render.layout_for_view(chapter_map, view)
     x, y = position
     phase = view.get("phase")
     if phase == session_module.PHASE_OVER:
@@ -75,18 +60,17 @@ def handle_click(position, view, chapter_map, *, layout=None):
     if _inside(layout.end_turn_rect, x, y):
         return {"type": "end_turn"}
 
-    # 敌人面板：[0, len(enemies)) 的行
-    for enemy in view.get("enemies", []):
-        index = enemy.get("index", 0)
-        if phase == session_module.PHASE_COMBAT and _inside(
-            render.enemy_row_rect(index, layout), x, y
-        ):
-            return {"type": "action", "action": "attack", "target": index}
-
     # 队伍面板：点击队友治疗 / 复活
     for index, player in enumerate(view.get("players", [])):
         if _inside(render.player_row_rect(index, layout), x, y):
             return _player_action_intent(view, player.get("seat"))
+
+    # 敌人面板：[0, len(enemies)) 的行
+    if phase == session_module.PHASE_COMBAT:
+        for enemy in view.get("enemies", []):
+            index = enemy.get("index", 0)
+            if _inside(render.enemy_row_rect(index, layout), x, y):
+                return {"type": "action", "action": "attack", "target": index}
 
     # 地图格子
     if (
@@ -94,7 +78,7 @@ def handle_click(position, view, chapter_map, *, layout=None):
         and layout.map_x <= x < layout.map_x + layout.map_width
         and layout.map_y <= y < layout.map_y + layout.map_height
     ):
-        current = _current_player(view)
+        current = render.current_player(view)
         if current is None:
             return None
         tile_x = (x - layout.map_x) // layout.tile_size
@@ -111,7 +95,7 @@ def handle_key(key, view, chapter_map, *, layout=None):
     if not isinstance(key, str):
         return None
     if layout is None:
-        layout = render.make_layout(chapter_map)
+        layout = render.layout_for_view(chapter_map, view)
     key = key.lower()
     phase = view.get("phase")
     if phase == session_module.PHASE_OVER:
@@ -127,11 +111,11 @@ def handle_key(key, view, chapter_map, *, layout=None):
     delta = DIRECTION_DELTAS.get(key) or KEY_DELTAS.get(key)
     if delta is None:
         return None
-    current = _current_player(view)
+    current = render.current_player(view)
     if current is None:
         return None
     px, py = current.get("pos", [0, 0])
     target = (px + delta[0], py + delta[1])
     if chapter_map.cell_at(*target) is None:
         return None
-    return {"type": "move", "path": [[target[0], target[1]]]}
+    return _move_intent(current, target[0], target[1])

@@ -9,7 +9,7 @@ from game.ui import input as input_module
 from game.ui import render
 
 
-class View:
+class SnapshotFactory:
     """用真实 GameSession 取快照，避免手写快照形状与状态机脱节。"""
 
     @staticmethod
@@ -38,12 +38,12 @@ def tile_center(layout, x, y):
     )
 
 
-def row_center(y, x, height):
-    return (x + 80, y + height // 2)
+def panel_row_center(row_rect):
+    return (row_rect[0] + 80, row_rect[1] + row_rect[3] // 2)
 
 
 def test_click_adjacent_tile_returns_move_intent():
-    _, chapter_map, view = View.explore()
+    _, chapter_map, view = SnapshotFactory.explore()
     layout = render.make_layout(chapter_map)
 
     intent = input_module.handle_click(
@@ -54,7 +54,7 @@ def test_click_adjacent_tile_returns_move_intent():
 
 
 def test_click_non_adjacent_tile_returns_none():
-    _, chapter_map, view = View.explore()
+    _, chapter_map, view = SnapshotFactory.explore()
     layout = render.make_layout(chapter_map)
 
     assert (
@@ -66,7 +66,7 @@ def test_click_non_adjacent_tile_returns_none():
 
 
 def test_arrow_and_wasd_keys_move_based_on_current_player():
-    _, chapter_map, view = View.explore()
+    _, chapter_map, view = SnapshotFactory.explore()
 
     assert input_module.handle_key("right", view, chapter_map) == {
         "type": "move",
@@ -84,7 +84,7 @@ def test_arrow_and_wasd_keys_move_based_on_current_player():
 
 
 def test_e_enter_and_end_turn_button():
-    _, chapter_map, view = View.explore()
+    _, chapter_map, view = SnapshotFactory.explore()
     layout = render.make_layout(chapter_map)
 
     assert input_module.handle_key("e", view, chapter_map) == {
@@ -108,13 +108,12 @@ def test_click_teammate_heal_or_revive_but_not_current_player():
         PlayerCharacter("玩家2", "游侠", 2, x=1, y=0),
         PlayerCharacter("玩家3", "法师", 3, x=2, y=0, hp=0),
     ]
-    _, chapter_map, view = View.with_players(players)
+    _, chapter_map, view = SnapshotFactory.with_players(players)
     layout = render.make_layout(chapter_map)
 
     def click_player_row(index):
-        y = layout.player_rows_y + index * layout.player_row_height
         return input_module.handle_click(
-            row_center(y, layout.panel_x, layout.player_row_height),
+            panel_row_center(render.player_row_rect(index, layout)),
             view,
             chapter_map,
             layout=layout,
@@ -173,7 +172,7 @@ def test_click_enemy_row_attacks_in_combat_and_map_clicks_do_nothing():
 
 
 def test_input_intents_are_accepted_by_real_session():
-    game_session, chapter_map, view = View.explore()
+    game_session, chapter_map, view = SnapshotFactory.explore()
     intent = input_module.handle_key("right", view, chapter_map)
 
     result = game_session.step(intent)
@@ -183,7 +182,54 @@ def test_input_intents_are_accepted_by_real_session():
     assert result["phase"] == session.PHASE_EXPLORE
 
 
-def test_investigate_and_end_turn_intents_work_with_real_session():
+def test_fifth_enemy_does_not_steal_team_row_click():
+    chapter_map = load_map("chapter1")
+    enemies = [
+        {"index": index, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False}
+        for index in range(5)
+    ]
+    view = {
+        "type": "broadcast",
+        "chapter": "chapter1",
+        "phase": session.PHASE_COMBAT,
+        "side": session.SIDE_PLAYERS,
+        "current_seat": 1,
+        "outcome": None,
+        "players": [
+            {
+                "seat": 1,
+                "name": "玩家1",
+                "pos": [0, 0],
+                "hp": 24,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+            },
+            {
+                "seat": 2,
+                "name": "玩家2",
+                "pos": [1, 0],
+                "hp": 14,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+            },
+        ],
+        "enemies": enemies,
+        "log": [],
+    }
+    layout = render.layout_for_view(chapter_map, view)
+    player_row = render.player_row_rect(1, layout)
+    click = (player_row[0] + 80, player_row[1] + player_row[3] // 2)
+
+    assert input_module.handle_click(click, view, chapter_map, layout=layout) == {
+        "type": "action",
+        "action": "heal",
+        "target": 2,
+    }
+
+
+def test_investigate_intent_works_with_real_session():
     from game.event import EventEngine
 
     chapter_map = load_map("chapter1")
@@ -261,7 +307,6 @@ def test_combat_attack_and_heal_intents_work_with_real_session():
     )
     assert heal == {"type": "action", "action": "heal", "target": 1}
     game_session.step(heal)
-
 
 def test_welcome_snapshot_from_online_style_session_works():
     game_session = build_local_session("chapter1", 2)

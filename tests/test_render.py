@@ -179,6 +179,47 @@ def test_render_welcome_snapshot_from_real_session():
     assert board.MARKER_SPAWN in chapter_map.cell_at(0, 0).markers
 
 
+def test_render_same_tile_players_are_both_drawn():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        players=[
+            make_player(1, "玩家1", pos=(0, 0)),
+            make_player(2, "玩家2", pos=(0, 0)),
+        ]
+    )
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map)
+
+    texts = [text for text, *_ in canvas.texts]
+    assert "玩家1" in texts
+    assert "玩家2" in texts
+
+
+def test_layout_grows_with_more_enemies_than_reserved_slots():
+    chapter_map = load_map("chapter1")
+    enemies = [
+        {
+            "index": index,
+            "name": "杂兵",
+            "hp": 8,
+            "max_hp": 8,
+            "boss": False,
+            "down": False,
+        }
+        for index in range(5)
+    ]
+    view = make_view(phase=session.PHASE_COMBAT, enemies=enemies)
+
+    layout = render.layout_for_view(chapter_map, view)
+
+    fifth = render.enemy_row_rect(4, layout)
+    first_player = render.player_row_rect(0, layout)
+    assert fifth[1] + fifth[3] <= first_player[1]
+    over = render.render(RecordingCanvas(), view, chapter_map)
+    assert over.player_rows_y > fifth[1] + fifth[3]
+
+
 def test_ui_modules_import_without_pygame():
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ)

@@ -92,7 +92,7 @@ def _parse_point(item, label):
 
 def _parse_points(raw, width, height, label):
     if raw is None:
-        return []
+        raise BoardError(f"地图缺少{label}字段（必须是坐标列表）")
     if not isinstance(raw, list):
         raise BoardError(f"{label}必须是坐标列表")
     points = []
@@ -102,6 +102,12 @@ def _parse_points(raw, width, height, label):
             raise BoardError(f"{label}越界：{point}")
         points.append(point)
     return points
+
+
+def _validate_not_blocked(points, cells, label):
+    for point in points:
+        if cells[point].terrain == config.TERRAIN_BLOCKED:
+            raise BoardError(f"{label}不能位于阻挡地形：{point}")
 
 
 def load_map(chapter_id, *, maps_dir=None, events_dir=None) -> ChapterMap:
@@ -123,14 +129,10 @@ def load_map(chapter_id, *, maps_dir=None, events_dir=None) -> ChapterMap:
     spawns = _parse_points(data.get("spawns"), width, height, "出生点")
     if len(set(spawns)) != len(spawns):
         raise BoardError("出生点重复")
-    for point in spawns:
-        if cells[point].terrain == config.TERRAIN_BLOCKED:
-            raise BoardError(f"出生点不能位于阻挡地形：{point}")
+    _validate_not_blocked(spawns, cells, "出生点")
 
     exits = _parse_points(data.get("exits"), width, height, "出口")
-    for point in exits:
-        if cells[point].terrain == config.TERRAIN_BLOCKED:
-            raise BoardError(f"出口不能位于阻挡地形：{point}")
+    _validate_not_blocked(exits, cells, "出口")
     if set(spawns) & set(exits):
         raise BoardError("同一格不能既是出生点又是出口")
 
@@ -144,12 +146,16 @@ def load_map(chapter_id, *, maps_dir=None, events_dir=None) -> ChapterMap:
     event_ids: dict[tuple[int, int], str] = {}
     if events_path.exists():
         events_data = _read_json(events_path, "事件")
-        events = events_data.get("events", {}) if isinstance(events_data, dict) else {}
+        if not isinstance(events_data, dict):
+            raise BoardError("事件数据必须是 JSON 对象")
+        events = events_data.get("events", {})
         if not isinstance(events, dict):
             raise BoardError("事件数据格式不正确")
         for event_id, definition in events.items():
-            if not isinstance(definition, dict) or "position" not in definition:
-                continue
+            if not isinstance(definition, dict):
+                raise BoardError(f"事件 {event_id} 的定义必须是对象")
+            if "position" not in definition:
+                raise BoardError(f"事件 {event_id} 缺少 position")
             point = _parse_point(definition["position"], f"事件 {event_id} 的 position ")
             if not (0 <= point[0] < width and 0 <= point[1] < height):
                 raise BoardError(f"事件 {event_id} 的位置越界：{point}")
@@ -162,12 +168,11 @@ def load_map(chapter_id, *, maps_dir=None, events_dir=None) -> ChapterMap:
             event_ids[point] = event_id
 
     for point, cell in list(cells.items()):
-        markers = tuple(marker_map.get(point, ()))
-        event_id = event_ids.get(point, cell.event_id)
-        if markers or event_id != cell.event_id:
-            cells[point] = Cell(
-                terrain=cell.terrain, event_id=event_id, markers=markers
-            )
+        cells[point] = Cell(
+            terrain=cell.terrain,
+            event_id=event_ids.get(point),
+            markers=tuple(marker_map.get(point, ())),
+        )
 
     return ChapterMap(
         chapter_id=chapter_id,

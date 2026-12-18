@@ -146,6 +146,38 @@ def test_spawn_on_blocked_terrain_raises(tmp_path):
         board.load_map("chapter1", maps_dir=maps_dir, events_dir=events_dir)
 
 
+def test_missing_spawns_or_exits_field_raises(tmp_path):
+    maps_dir, events_dir = write_map(
+        tmp_path, {"rows": [".."], "spawns": [[0, 0]]}
+    )
+    with pytest.raises(board.BoardError):
+        board.load_map("chapter1", maps_dir=maps_dir, events_dir=events_dir)
+
+    maps_dir, events_dir = write_map(
+        tmp_path, {"rows": [".."], "exits": [[1, 0]]}
+    )
+    with pytest.raises(board.BoardError):
+        board.load_map("chapter1", maps_dir=maps_dir, events_dir=events_dir)
+
+
+def test_invalid_events_json_shape_raises(tmp_path):
+    maps_dir, events_dir = write_map(
+        tmp_path,
+        {"rows": [".."], "spawns": [[0, 0]], "exits": [[1, 0]]},
+        ["not", "an", "object"],
+    )
+    with pytest.raises(board.BoardError):
+        board.load_map("chapter1", maps_dir=maps_dir, events_dir=events_dir)
+
+    maps_dir, events_dir = write_map(
+        tmp_path,
+        {"rows": [".."], "spawns": [[0, 0]], "exits": [[1, 0]]},
+        {"events": {"E1": {"title": "缺少位置"}}},
+    )
+    with pytest.raises(board.BoardError):
+        board.load_map("chapter1", maps_dir=maps_dir, events_dir=events_dir)
+
+
 def test_event_position_validation(tmp_path):
     maps_dir, events_dir = write_map(
         tmp_path,
