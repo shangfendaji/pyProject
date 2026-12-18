@@ -183,6 +183,86 @@ def test_input_intents_are_accepted_by_real_session():
     assert result["phase"] == session.PHASE_EXPLORE
 
 
+def test_investigate_and_end_turn_intents_work_with_real_session():
+    from game.event import EventEngine
+
+    chapter_map = load_map("chapter1")
+    player = PlayerCharacter("玩家1", "战士", 1, x=8, y=6)
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[player],
+        event_engine=EventEngine("chapter1"),
+    )
+    view = game_session.snapshot()
+    invest = input_module.handle_key("e", view, chapter_map)
+    assert invest == {"type": "action", "action": "investigate"}
+
+    result = game_session.step(invest)
+
+    assert result["phase"] == session.PHASE_COMBAT
+    assert input_module.handle_key("e", result, chapter_map) is None
+
+
+def test_explore_end_turn_intent_works_with_real_session():
+    players = [
+        PlayerCharacter("玩家1", "战士", 1),
+        PlayerCharacter("玩家2", "游侠", 2),
+    ]
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1", cells=chapter_map.cells, players=players
+    )
+    end = input_module.handle_key("enter", game_session.snapshot(), chapter_map)
+
+    result = game_session.step(end)
+
+    assert result["phase"] == session.PHASE_EXPLORE
+    assert game_session.current_seat == 2
+
+
+def test_combat_attack_and_heal_intents_work_with_real_session():
+    import random
+
+    from game.combat import CombatResolver
+
+    players = [
+        PlayerCharacter("玩家1", "战士", 1, x=0, y=0),
+        PlayerCharacter("玩家2", "游侠", 2, x=1, y=0),
+    ]
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=players,
+        resolver=CombatResolver(random.Random(7)),
+    )
+    game_session.enemies = [
+        session.EnemyState(name="杂兵", hp=8, max_hp=8)
+    ]
+    game_session.phase = session.PHASE_COMBAT
+    view = game_session.snapshot()
+    layout = render.make_layout(chapter_map)
+
+    row = render.enemy_row_rect(0, layout)
+    attack = input_module.handle_click(
+        (row[0] + 80, row[1] + row[3] // 2), view, chapter_map, layout=layout
+    )
+    assert attack == {"type": "action", "action": "attack", "target": 0}
+    game_session.step(attack)
+    assert game_session.enemies[0].hp <= 8
+
+    player_row = render.player_row_rect(0, layout)
+    heal = input_module.handle_click(
+        (player_row[0] + 80, player_row[1] + player_row[3] // 2),
+        game_session.snapshot(),
+        chapter_map,
+        layout=layout,
+    )
+    assert heal == {"type": "action", "action": "heal", "target": 1}
+    game_session.step(heal)
+
+
 def test_welcome_snapshot_from_online_style_session_works():
     game_session = build_local_session("chapter1", 2)
     view = game_session.snapshot()

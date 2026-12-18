@@ -74,7 +74,7 @@ def make_layout(chapter_map, *, tile_size=48, margin=16, panel_width=300) -> Lay
 
     height = max(
         map_y + map_height + margin,
-        log_y + LOG_LINES * 20 + margin,
+        log_y + LOG_LINES * 20 + 32 + margin,
     )
     return Layout(
         tile_size=tile_size,
@@ -238,7 +238,7 @@ def _draw_panel(canvas, view, layout: Layout):
         outcome = view.get("outcome")
         canvas.text(
             layout.panel_x,
-            layout.height - layout.tile_size - 8,
+            layout.log_y + LOG_LINES * 20 + 4,
             f"对局结束：{outcome}",
             DANGER,
             size=20,
