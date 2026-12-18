@@ -1,1 +1,2 @@
-pygame>=2.5.0
+# 由 scripts/export_requirements.py 从 poetry.lock 生成，请勿手改。
+pygame==2.6.1
