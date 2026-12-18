@@ -60,6 +60,46 @@ class FakeResolver:
         return {"action": action}
 
 
+class ScriptedResolver:
+    """可脚本化战斗结算：记录调用，并用 effect 落地血量变化 / 击杀 / 倒地。"""
+
+    def __init__(self, effect=None):
+        self.calls = []
+        self.effect = effect
+
+    def resolve(self, action, actor, target):
+        self.calls.append((action, actor, target))
+        detail = {"log": []}
+        if self.effect is not None:
+            detail.update(self.effect(action, actor, target) or {})
+        return detail
+
+
+def start_combat(enemy_names, players, resolver):
+    """让 seat 1 的玩家调查战斗调查点，进入战斗阶段。"""
+    cells = make_cells()
+    cells[(0, 0)] = session_module.Cell(event_id="ambush-01")
+    engine = FakeEventEngine(
+        {
+            "ambush-01": EventResult(
+                event_id="ambush-01",
+                title="伏击",
+                kind="combat",
+                spawn_request={"enemies": list(enemy_names)},
+            )
+        }
+    )
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=players,
+        event_engine=engine,
+        resolver=resolver,
+    )
+    game.step({"type": "action", "action": "investigate"})
+    return game
+
+
 def test_first_turn_goes_to_lowest_seat_alive():
     players = [make_player(seat=3), make_player(seat=1), make_player(seat=2, hp=0)]
 
@@ -196,9 +236,11 @@ def test_combat_event_switches_phase_and_keeps_turn():
     result = game.step({"type": "action", "action": "investigate"})
 
     assert game.phase == session_module.PHASE_COMBAT
-    assert game.pending_spawn == {"enemies": ["杂兵", "杂兵"]}
+    assert [enemy.name for enemy in game.enemies] == ["杂兵", "杂兵"]
+    assert game.active_side == session_module.SIDE_PLAYERS
     assert game.current_seat == 1
     assert result["phase"] == session_module.PHASE_COMBAT
+    assert [enemy["name"] for enemy in result["enemies"]] == ["杂兵", "杂兵"]
 
 
 def test_reward_event_with_empty_spawn_stays_in_explore():
@@ -223,7 +265,7 @@ def test_reward_event_with_empty_spawn_stays_in_explore():
     game.step({"type": "action", "action": "investigate"})
 
     assert game.phase == session_module.PHASE_EXPLORE
-    assert game.pending_spawn is None
+    assert game.enemies == []
 
 
 def test_investigate_without_event_engine_is_rejected():
@@ -335,30 +377,181 @@ def test_end_turn_skips_downed_players_and_wraps():
 
 
 def test_combat_phase_rejects_explore_intents():
-    cells = make_cells()
-    cells[(0, 0)] = session_module.Cell(event_id="ambush-01")
-    engine = FakeEventEngine(
-        {
-            "ambush-01": EventResult(
-                event_id="ambush-01",
-                title="伏击",
-                kind="combat",
-                spawn_request={"enemies": ["杂兵"]},
-            )
-        }
-    )
-    game = GameSession(
-        chapter_id="chapter1",
-        cells=cells,
-        players=[make_player(seat=1)],
-        event_engine=engine,
-    )
-    game.step({"type": "action", "action": "investigate"})
+    game = start_combat(["杂兵"], [make_player(seat=1)], ScriptedResolver())
 
     with pytest.raises(SessionError):
         game.step({"type": "move", "path": [[1, 0]]})
     with pytest.raises(SessionError):
+        game.step({"type": "action", "action": "investigate"})
+
+
+def test_combat_spawns_enemies_with_config_stats():
+    players = [make_player(seat=1), make_player(seat=2, x=1, y=1)]
+    game = start_combat(["杂兵", "射手"], players, ScriptedResolver())
+
+    assert game.phase == session_module.PHASE_COMBAT
+    assert [(e.name, e.hp, e.max_hp, e.boss) for e in game.enemies] == [
+        ("杂兵", 8, 8, False),
+        ("射手", 6, 6, False),
+    ]
+
+
+def test_combat_alternates_player_round_and_enemy_round():
+    players = [make_player(seat=1), make_player(seat=2, x=1, y=1)]
+    resolver = ScriptedResolver()
+    game = start_combat(["杂兵", "射手"], players, resolver)
+    resolver.calls.clear()
+
+    first = game.step({"type": "action", "action": "attack", "target": 0})
+
+    assert [call[0] for call in resolver.calls] == ["attack"]
+    assert first["current_seat"] == 2
+    assert first["side"] == session_module.SIDE_PLAYERS
+
+    second = game.step({"type": "action", "action": "attack", "target": 0})
+
+    # 全队行动完才轮到敌人，敌人各行动一次后回到玩家侧首个存活座位
+    assert [call[0] for call in resolver.calls] == [
+        "attack",
+        "attack",
+        "enemy_turn",
+        "enemy_turn",
+    ]
+    assert [call[1].name for call in resolver.calls[2:]] == ["杂兵", "射手"]
+    assert second["current_seat"] == 1
+    assert second["side"] == session_module.SIDE_PLAYERS
+    assert second["phase"] == session_module.PHASE_COMBAT
+
+
+def test_downed_enemies_skip_their_turn():
+    def effect(action, actor, target):
+        if action == "attack":
+            target.hp = 0
+        return None
+
+    resolver = ScriptedResolver(effect)
+    game = start_combat(["杂兵", "射手"], [make_player(seat=1)], resolver)
+
+    game.step({"type": "action", "action": "attack", "target": 0})
+
+    assert [call[0] for call in resolver.calls] == ["attack", "enemy_turn"]
+    assert resolver.calls[1][1].name == "射手"
+    assert game.current_seat == 1
+
+
+def test_defeating_the_boss_wins_the_battle():
+    def effect(action, actor, target):
+        if action == "attack" and target.boss:
+            target.hp = 0
+        return None
+
+    game = start_combat(
+        ["Boss", "杂兵"], [make_player(seat=1)], ScriptedResolver(effect)
+    )
+
+    result = game.step({"type": "action", "action": "attack", "target": 0})
+
+    assert game.phase == session_module.PHASE_OVER
+    assert game.outcome == session_module.OUTCOME_WIN
+    assert result["outcome"] == session_module.OUTCOME_WIN
+    assert "击败 Boss，战斗胜利" in result["log"]
+    with pytest.raises(SessionError):
         game.step({"type": "end_turn"})
+
+
+def test_clearing_all_enemies_wins_when_there_is_no_boss():
+    def effect(action, actor, target):
+        if action == "attack":
+            target.hp = 0
+        return None
+
+    resolver = ScriptedResolver(effect)
+    game = start_combat(["杂兵", "杂兵"], [make_player(seat=1)], resolver)
+
+    game.step({"type": "action", "action": "attack", "target": 0})
+    result = game.step({"type": "action", "action": "attack", "target": 1})
+
+    assert game.phase == session_module.PHASE_OVER
+    assert game.outcome == session_module.OUTCOME_WIN
+    assert "敌人全灭，战斗胜利" in result["log"]
+
+
+def test_all_players_downed_loses_the_battle():
+    def effect(action, actor, target):
+        if action == "enemy_turn":
+            for player in target:
+                player.take_damage(player.hp)
+        return None
+
+    players = [make_player(seat=1), make_player(seat=2, x=1, y=1)]
+    game = start_combat(["杂兵"], players, ScriptedResolver(effect))
+
+    game.step({"type": "end_turn"})
+    result = game.step({"type": "end_turn"})
+
+    assert game.phase == session_module.PHASE_OVER
+    assert game.outcome == session_module.OUTCOME_LOSE
+    assert result["outcome"] == session_module.OUTCOME_LOSE
+    assert "全体玩家倒地，战斗失败" in result["log"]
+    with pytest.raises(SessionError):
+        game.step({"type": "action", "action": "attack", "target": 0})
+
+
+def test_attack_rejects_invalid_enemy_target():
+    players = [make_player(seat=1), make_player(seat=2, x=1, y=1)]
+    game = start_combat(["杂兵"], players, ScriptedResolver())
+
+    with pytest.raises(SessionError):
+        game.step({"type": "action", "action": "attack"})
+    with pytest.raises(SessionError):
+        game.step({"type": "action", "action": "attack", "target": 3})
+
+    assert game.current_seat == 1
+
+
+def test_explore_move_then_combat_to_victory_is_reproducible():
+    def play():
+        cells = make_cells()
+        cells[(1, 0)] = session_module.Cell(event_id="ambush-01")
+        engine = FakeEventEngine(
+            {
+                "ambush-01": EventResult(
+                    event_id="ambush-01",
+                    title="伏击",
+                    kind="combat",
+                    spawn_request={"enemies": ["Boss", "杂兵"]},
+                )
+            }
+        )
+
+        def effect(action, actor, target):
+            if action == "attack":
+                target.hp = 0
+            return None
+
+        game = GameSession(
+            chapter_id="chapter1",
+            cells=cells,
+            players=[make_player(seat=1), make_player(seat=2, x=1, y=1)],
+            event_engine=engine,
+            resolver=ScriptedResolver(effect),
+        )
+        snapshots = [game.step({"type": "move", "path": [[1, 0]]})]
+        snapshots.append(game.step({"type": "action", "action": "investigate"}))
+        snapshots.append(
+            game.step({"type": "action", "action": "attack", "target": 0})
+        )
+        return snapshots
+
+    first, second = play(), play()
+
+    assert first == second
+    assert [snap["phase"] for snap in first] == [
+        session_module.PHASE_EXPLORE,
+        session_module.PHASE_COMBAT,
+        session_module.PHASE_OVER,
+    ]
+    assert first[-1]["outcome"] == session_module.OUTCOME_WIN
 
 
 def test_state_machine_imports_neither_pygame_nor_socket():

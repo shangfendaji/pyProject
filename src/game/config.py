@@ -35,11 +35,11 @@ WEAPONS = {
 }
 
 # ---- 敌人 ----
-# 字段：hp, move, attack, damage_dice, ac, range
+# 字段：hp, move, attack, damage_dice, ac, range, boss(击败即判胜)
 ENEMIES = {
     "杂兵": {"hp": 8, "move": 3, "attack": 1, "damage_dice": "1d6", "ac": 10, "range": 1},
     "射手": {"hp": 6, "move": 3, "attack": 2, "damage_dice": "1d6", "ac": 11, "range": 3},
-    "Boss": {"hp": 40, "move": 3, "attack": 4, "damage_dice": "2d6", "ac": 15, "range": 2},
+    "Boss": {"hp": 40, "move": 3, "attack": 4, "damage_dice": "2d6", "ac": 15, "range": 2, "boss": True},
 }
 
 # ---- 地形 ----
