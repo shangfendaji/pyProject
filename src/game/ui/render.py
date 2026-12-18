@@ -12,6 +12,7 @@ from typing import Any
 
 from game import config
 from game import session as session_module
+from game import board as board_module
 
 BACKGROUND = (245, 240, 225)
 TILE_COLORS = {
@@ -104,6 +105,16 @@ def enemy_row_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
     )
 
 
+def player_row_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
+    """队伍面板第 index 行的矩形，渲染与输入共用。"""
+    return (
+        layout.panel_x,
+        layout.player_rows_y + index * layout.player_row_height,
+        layout.panel_width,
+        layout.player_row_height,
+    )
+
+
 def _tile_rect(x: int, y: int, layout: Layout):
     return (
         layout.map_x + x * layout.tile_size,
@@ -125,9 +136,9 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
         canvas.rect(rx, ry, rw, rh, fill, TILE_OUTLINE)
         if cell.event_id:
             canvas.text(rx + 13, ry + 11, "?", ACCENT, size=20)
-        if "spawn" in cell.markers:
+        if board_module.MARKER_SPAWN in cell.markers:
             canvas.text(rx + 4, ry + rh - 18, "S", MUTED, size=12)
-        if "exit" in cell.markers:
+        if board_module.MARKER_EXIT in cell.markers:
             canvas.text(rx + 4, ry + rh - 18, "E", MUTED, size=12)
         player = player_by_pos.get((x, y))
         if player is not None:
@@ -194,11 +205,10 @@ def _draw_panel(canvas, view, layout: Layout):
         size=16,
     )
     for index, player in enumerate(view.get("players", [])):
-        row_y = layout.player_rows_y + index * layout.player_row_height
-        row_rect = (layout.panel_x, row_y, layout.panel_width, layout.player_row_height)
+        row_x, row_y, row_w, row_h = player_row_rect(index, layout)
         current = player.get("seat") == view.get("current_seat")
         fill = (225, 235, 250) if current else (250, 250, 250)
-        canvas.rect(*row_rect, fill, TILE_OUTLINE)
+        canvas.rect(row_x, row_y, row_w, row_h, fill, TILE_OUTLINE)
         state = (
             "倒地" if player.get("downed") else f"HP {player.get('hp', 0)}/{player.get('max_hp', 0)}"
         )
@@ -264,17 +274,19 @@ class PygameCanvas:
 
         self._pygame = pygame
         self.screen = screen
-        self._font = None
+        self._fonts: dict[int, object] = {}
 
     def _get_font(self, size):
         pygame = self._pygame
-        if self._font is None:
+        if size not in self._fonts:
             try:
-                self._font = pygame.font.SysFont(
+                font = pygame.font.SysFont(
                     "Microsoft YaHei", size, bold=False
                 )
             except Exception:
-                self._font = pygame.font.Font(None, size)
+                font = pygame.font.Font(None, size)
+            self._fonts[size] = font
+        return self._fonts[size]
 
     def clear(self, color):
         self.screen.fill(color)
@@ -287,7 +299,6 @@ class PygameCanvas:
             pygame.draw.rect(self.screen, outline, (x, y, w, h), 1)
 
     def text(self, x, y, text, color, *, size=16):
-        pygame = self._pygame
-        self._get_font(size)
-        surface = self._font.render(str(text), True, color)
+        font = self._get_font(size)
+        surface = font.render(str(text), True, color)
         self.screen.blit(surface, (x, y))

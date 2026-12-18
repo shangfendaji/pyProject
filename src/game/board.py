@@ -81,6 +81,15 @@ def _parse_rows(rows) -> tuple[list[str], int, int]:
     return rows, width, len(rows)
 
 
+def _parse_point(item, label):
+    if not isinstance(item, (list, tuple)) or len(item) != 2:
+        raise BoardError(f"{label}坐标不合法：{item}")
+    x, y = item
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (x, y)):
+        raise BoardError(f"{label}坐标不合法：{item}")
+    return (x, y)
+
+
 def _parse_points(raw, width, height, label):
     if raw is None:
         return []
@@ -88,16 +97,10 @@ def _parse_points(raw, width, height, label):
         raise BoardError(f"{label}必须是坐标列表")
     points = []
     for item in raw:
-        if (
-            not isinstance(item, (list, tuple))
-            or len(item) != 2
-            or not all(isinstance(v, int) and not isinstance(v, bool) for v in item)
-        ):
-            raise BoardError(f"{label}坐标不合法：{item}")
-        x, y = item
-        if not (0 <= x < width and 0 <= y < height):
-            raise BoardError(f"{label}越界：{(x, y)}")
-        points.append((x, y))
+        point = _parse_point(item, label)
+        if not (0 <= point[0] < width and 0 <= point[1] < height):
+            raise BoardError(f"{label}越界：{point}")
+        points.append(point)
     return points
 
 
@@ -147,16 +150,7 @@ def load_map(chapter_id, *, maps_dir=None, events_dir=None) -> ChapterMap:
         for event_id, definition in events.items():
             if not isinstance(definition, dict) or "position" not in definition:
                 continue
-            position = definition["position"]
-            if (
-                not isinstance(position, (list, tuple))
-                or len(position) != 2
-                or not all(
-                    isinstance(v, int) and not isinstance(v, bool) for v in position
-                )
-            ):
-                raise BoardError(f"事件 {event_id} 的 position 不合法：{position}")
-            point = (position[0], position[1])
+            point = _parse_point(definition["position"], f"事件 {event_id} 的 position ")
             if not (0 <= point[0] < width and 0 <= point[1] < height):
                 raise BoardError(f"事件 {event_id} 的位置越界：{point}")
             if cells[point].terrain == config.TERRAIN_BLOCKED:

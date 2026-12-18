@@ -85,14 +85,7 @@ def handle_click(position, view, chapter_map, *, layout=None):
 
     # 队伍面板：点击队友治疗 / 复活
     for index, player in enumerate(view.get("players", [])):
-        row_y = layout.player_rows_y + index * layout.player_row_height
-        row_rect = (
-            layout.panel_x,
-            row_y,
-            layout.panel_width,
-            layout.player_row_height,
-        )
-        if _inside(row_rect, x, y):
+        if _inside(render.player_row_rect(index, layout), x, y):
             return _player_action_intent(view, player.get("seat"))
 
     # 地图格子
