@@ -370,7 +370,15 @@ class RemoteController:
         if intent is None or self.client is None:
             return
         try:
-            self.client.send_intent(intent)
+            # 大厅的 ready / start 是顶层消息（走 send_ready / send_start），
+            # 其余才是对局意图（包进 {"type":"intent",...}）。
+            kind = intent.get("type")
+            if kind == "ready":
+                self.client.send_ready(bool(intent.get("ready", True)))
+            elif kind == "start":
+                self.client.send_start()
+            else:
+                self.client.send_intent(intent)
         except ClientError as exc:
             with self._lock:
                 self.notice = f"发送失败：{exc}"
@@ -392,6 +400,8 @@ class RemoteController:
         if kind == STARTED:
             with self._lock:
                 self.notice = "对局开始"
+                if self.lobby_view is not None:
+                    self.lobby_view = {**self.lobby_view, "started": True}
             return
         if kind == LOBBY:
             with self._lock:
@@ -455,6 +465,7 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
     if getattr(controller, "finished", False):
         # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。
         return True
+    your_seat = getattr(controller, "seat", None)
     if event.type == pygame.KEYDOWN:
         controller.dispatch(
             ui_input.handle_key(
@@ -462,13 +473,54 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
                 controller.view,
                 chapter_map,
                 layout=layout,
+                your_seat=your_seat,
             )
         )
     elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
         controller.dispatch(
-            ui_input.handle_click(event.pos, controller.view, chapter_map, layout=layout)
+            ui_input.handle_click(
+                event.pos,
+                controller.view,
+                chapter_map,
+                layout=layout,
+                your_seat=your_seat,
+            )
         )
     return True
+
+
+def _handle_lobby_event(pygame, controller, lobby, layout, event):
+    """大厅阶段的事件：只用大厅自己的输入入口（ready / start）。"""
+    if event.type == pygame.QUIT:
+        return False
+    if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+        return False
+    if getattr(controller, "finished", False):
+        return True
+    your_seat = getattr(controller, "seat", None)
+    if event.type == pygame.KEYDOWN and pygame.key.name(event.key).lower() == "r":
+        seat = next(
+            (s for s in lobby.get("seats", []) if s.get("seat") == your_seat),
+            None,
+        )
+        if seat is not None and your_seat != 1:
+            controller.dispatch({"type": "ready", "ready": not seat.get("ready")})
+        return True
+    if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        controller.dispatch(
+            ui_input.handle_lobby_click(
+                event.pos, lobby, layout=layout, your_seat=your_seat
+            )
+        )
+    return True
+
+
+def _lobby_of(controller):
+    """控制器当前的大厅快照；还没进房间（或已开局）时返回 None。"""
+    lobby = getattr(controller, "lobby_view", None)
+    if not lobby or lobby.get("started"):
+        return None
+    return lobby
 
 
 def run_ui(controller, *, pump=None, frames=None, fps=FPS):
@@ -476,6 +528,7 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
 
     `pump` 返回一批 pygame 事件（默认 `pygame.event.get`），`frames` 限制帧数
     （默认一直跑到窗口关闭）；二者是可注入的测试端口，便于无显示器验证主循环。
+    大厅未开局时先画大厅界面（准备 / 开始），开局后才画对局。
     """
     pygame = _load_pygame()
     pygame.display.init()
@@ -492,6 +545,36 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
             controller.poll()
             view = controller.view
             chapter_map = controller.chapter_map
+            lobby = _lobby_of(controller)
+
+            if lobby is not None:
+                layout = ui_render.make_lobby_layout(
+                    len(lobby.get("seats", [])) or 4
+                )
+                if screen is None or screen.get_size() != (
+                    layout.width, layout.height
+                ):
+                    screen, canvas = _open_window(pygame, layout)
+                for event in _next_events(pygame, pump):
+                    if not _handle_lobby_event(
+                        pygame, controller, lobby, layout, event
+                    ):
+                        running = False
+                        break
+                if not running:
+                    break
+                lobby = _lobby_of(controller)
+                if lobby is not None:
+                    ui_render.render_lobby(
+                        canvas,
+                        lobby,
+                        players=view.get("players") if view else None,
+                        your_seat=getattr(controller, "seat", None),
+                    )
+                    pygame.display.flip()
+                    clock.tick(fps)
+                    continue
+                view = controller.view
 
             if view is None:
                 layout = layout if layout is not None else ui_render.make_layout(chapter_map)
@@ -522,7 +605,13 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
 
             # 事件可能触发了敌人出场或换人，用最新快照渲染。
             view = controller.view
-            ui_render.render(canvas, view, controller.chapter_map, layout=layout)
+            ui_render.render(
+                canvas,
+                view,
+                controller.chapter_map,
+                layout=layout,
+                your_seat=getattr(controller, "seat", None),
+            )
             if controller.notice:
                 canvas.text(
                     layout.map_x,

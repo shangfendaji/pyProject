@@ -5,10 +5,37 @@ import subprocess
 import sys
 from pathlib import Path
 
-from game import board, session
+from game import board, config, session
 from game.board import load_map
 from game.main import build_local_session
 from game.ui import render
+
+
+def make_enemy(index, name="杂兵", pos=(1, 0), enemy_range=1, hp=8, max_hp=8, boss=False, down=False):
+    return {
+        "index": index,
+        "name": name,
+        "hp": hp,
+        "max_hp": max_hp,
+        "boss": boss,
+        "down": down,
+        "pos": list(pos) if pos is not None else None,
+        "range": enemy_range,
+        "move_points": 3,
+    }
+
+
+def make_player(seat, name, pos=(0, 0), hp=24, max_hp=24, move_points=3, downed=False, player_range=1):
+    return {
+        "seat": seat,
+        "name": name,
+        "pos": list(pos),
+        "hp": hp,
+        "max_hp": max_hp,
+        "move_points": move_points,
+        "downed": downed,
+        "range": player_range,
+    }
 
 
 class RecordingCanvas:
@@ -27,18 +54,6 @@ class RecordingCanvas:
     def text(self, x, y, text, color, *, size=16):
         self.calls.append(("text", x, y, text, color, size))
         self.texts.append((text, x, y, size))
-
-
-def make_player(seat, name, pos=(0, 0), hp=24, max_hp=24, move_points=3, downed=False):
-    return {
-        "seat": seat,
-        "name": name,
-        "pos": list(pos),
-        "hp": hp,
-        "max_hp": max_hp,
-        "move_points": move_points,
-        "downed": downed,
-    }
 
 
 def make_view(
@@ -289,3 +304,231 @@ def test_ui_modules_import_without_pygame():
         "assert 'pygame' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
+
+
+# ---- v1.1：敌人地图渲染 / 范围高亮 / 座位高亮 / 大厅（issue #47）----
+
+
+def test_enemy_is_drawn_on_its_map_tile_by_name():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        enemies=[make_enemy(0, "杂兵", pos=(4, 4))],
+    )
+    canvas = RecordingCanvas()
+
+    layout = render.render(canvas, view, chapter_map)
+
+    enemy_color = render.enemy_color(view["enemies"][0])
+    tile_x = layout.map_x + 4 * layout.tile_size
+    tile_y = layout.map_y + 4 * layout.tile_size
+    assert any(
+        rect[2] == layout.tile_size - 8 and rect[3] == layout.tile_size - 8
+        for rect in canvas.rects
+    )
+    assert any(
+        abs(rect[0] - tile_x) < layout.tile_size
+        and abs(rect[1] - tile_y) < layout.tile_size
+        and rect[4] == enemy_color
+        for rect in canvas.rects
+    )
+    assert "杂兵" in [text for text, *_ in canvas.texts]
+
+
+def test_melee_ranged_and_down_enemies_have_different_styles():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        enemies=[
+            make_enemy(0, "杂兵", pos=(2, 0), enemy_range=1),
+            make_enemy(1, "射手", pos=(3, 0), enemy_range=3),
+            make_enemy(2, "杂兵", pos=(4, 0), enemy_range=1, hp=0, down=True),
+        ],
+    )
+    melee = view["enemies"][0]
+    ranged = view["enemies"][1]
+    down = view["enemies"][2]
+
+    assert render.enemy_color(melee) != render.enemy_color(ranged)
+    assert render.enemy_color(down) not in (
+        render.enemy_color(melee),
+        render.enemy_color(ranged),
+    )
+    canvas = RecordingCanvas()
+    render.render(canvas, view, chapter_map)
+    fills = [fill for _, _, _, _, fill, _ in canvas.rects]
+    assert render.ENEMY_COLOR in fills
+    assert render.ENEMY_RANGED_COLOR in fills
+    assert render.ENEMY_DOWN_COLOR in fills
+
+
+def _highlighted_tiles(canvas, layout):
+    tiles = set()
+    for x, y, w, h, fill, outline in canvas.rects:
+        if fill == render.RANGE_HIGHLIGHT and w == layout.tile_size:
+            tiles.add(
+                (
+                    round((x - layout.map_x) / layout.tile_size),
+                    round((y - layout.map_y) / layout.tile_size),
+                )
+            )
+    return tiles
+
+
+def test_combat_highlight_matches_range_and_line_of_sight():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        players=[make_player(1, "玩家1", pos=(0, 0), player_range=3)],
+        enemies=[make_enemy(0, "射手", pos=(3, 0), enemy_range=3)],
+    )
+    canvas = RecordingCanvas()
+
+    layout = render.render(canvas, view, chapter_map)
+
+    expected = render.attack_tiles(view, chapter_map)
+    assert _highlighted_tiles(canvas, layout) == expected
+    # 射程在 3 以内、视线可达的 (3,0) 被高亮；被墙挡住或超射程的格子不在集合里。
+    assert (1, 0) in expected and (4, 0) not in expected
+    from game.combat import in_range_and_sight
+
+    assert all(
+        in_range_and_sight((0, 0), tile, 3, chapter_map.cells)
+        for tile in expected
+    )
+
+
+def test_combat_highlight_excludes_tiles_behind_blocked_terrain():
+    chapter_map = load_map("chapter1")
+    # chapter1 在 (2,0)/(3,0) 有阻挡地形（"..##....#...." 的第 0 行）。
+    assert chapter_map.cell_at(2, 0).terrain == config.TERRAIN_BLOCKED
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        players=[make_player(1, "玩家1", pos=(0, 0), player_range=4)],
+        enemies=[make_enemy(0, "杂兵", pos=(5, 0), enemy_range=1)],
+    )
+    canvas = RecordingCanvas()
+    layout = render.render(canvas, view, chapter_map)
+
+    assert (2, 0) not in _highlighted_tiles(canvas, layout)
+    assert (5, 0) not in _highlighted_tiles(canvas, layout)
+
+
+def test_explore_has_no_attack_highlight():
+    chapter_map = load_map("chapter1")
+    view = make_view(players=[make_player(1, "玩家1", pos=(0, 0), player_range=3)])
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map)
+
+    assert render.attack_tiles(view, chapter_map) == set()
+    assert _highlighted_tiles(canvas, render.make_layout(chapter_map)) == set()
+
+
+def test_your_seat_row_is_highlighted_and_others_are_not():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        current_seat=1,
+        players=[
+            make_player(1, "玩家1", pos=(0, 0)),
+            make_player(2, "玩家2", pos=(1, 0)),
+        ],
+        enemies=[make_enemy(0, "杂兵", pos=(5, 0))],
+    )
+    canvas = RecordingCanvas()
+    layout = render.render(canvas, view, chapter_map, your_seat=2)
+
+    row1 = render.player_row_rect(0, layout)
+    row2 = render.player_row_rect(1, layout)
+    fills = {}
+    for x, y, w, h, fill, outline in canvas.rects:
+        for seat, row in ((1, row1), (2, row2)):
+            if (x, y, w, h) == row:
+                fills[seat] = fill
+    assert fills[2] == render.MY_SEAT_COLOR
+    assert fills[1] != render.MY_SEAT_COLOR
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "你的座位：seat 2" in texts
+
+
+def test_your_seat_label_only_marks_that_seat():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        players=[
+            make_player(1, "玩家1", pos=(0, 0)),
+            make_player(2, "玩家2", pos=(1, 0)),
+        ],
+        enemies=[make_enemy(0, "杂兵", pos=(5, 0))],
+    )
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map, your_seat=2)
+
+    seat_labels = [t for t, *_ in canvas.texts if "★" in t]
+    assert len(seat_labels) == 1
+    assert "seat 2" in seat_labels[0]
+
+
+def test_lobby_render_shows_seat_names_ready_state_and_buttons():
+    lobby = {
+        "type": "lobby",
+        "capacity": 3,
+        "started": False,
+        "can_start": False,
+        "seats": [
+            {"seat": 1, "occupied": True, "ready": True},
+            {"seat": 2, "occupied": True, "ready": False},
+            {"seat": 3, "occupied": False, "ready": False},
+        ],
+    }
+    players = [
+        {"seat": 1, "name": "玩家1"},
+        {"seat": 2, "name": "玩家2"},
+    ]
+    canvas = RecordingCanvas()
+
+    layout = render.render_lobby(canvas, lobby, players=players, your_seat=2)
+
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "玩家1" in texts and "玩家2" in texts
+    assert "已准备" in texts
+    assert "未准备" in texts
+    assert "空缺" in texts
+    # your_seat=2 的行高亮；Host 才画开始按钮。
+    assert "开始" not in texts
+    assert any(fill == render.MY_SEAT_COLOR for *_, fill, _ in [
+        r for r in canvas.rects if r[2] == layout.width - 60
+    ])
+
+
+def test_lobby_host_sees_start_button_only_when_can_start():
+    lobby = {
+        "type": "lobby",
+        "capacity": 2,
+        "started": False,
+        "can_start": True,
+        "seats": [
+            {"seat": 1, "occupied": True, "ready": True},
+            {"seat": 2, "occupied": True, "ready": True},
+        ],
+    }
+    canvas = RecordingCanvas()
+
+    layout = render.render_lobby(canvas, lobby, your_seat=1)
+
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "开始" in texts
+
+    lobby["can_start"] = False
+    canvas = RecordingCanvas()
+    render.render_lobby(canvas, lobby, your_seat=1)
+    assert "开始" in " ".join(text for text, *_ in canvas.texts)
+    start_rect = layout.start_rect
+    click = (start_rect[0] + 4, start_rect[1] + 4)
+    from game.ui import input as input_module
+
+    assert input_module.handle_lobby_click(
+        click, lobby, layout=layout, your_seat=1
+    ) is None

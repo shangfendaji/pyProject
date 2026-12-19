@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from game import session as session_module
+from game.combat import in_range_and_sight
 from game.ui import render
 
 DIRECTION_DELTAS = {
@@ -47,10 +48,41 @@ def _player_action_intent(view, target_seat):
     return {"type": "action", "action": action, "target": target_seat}
 
 
-def handle_click(position, view, chapter_map, *, layout=None):
-    """鼠标点击 → 意图；点击未命中任何可操作目标时返回 None。"""
+def _enemy_at(tile, view):
+    """地图格上的存活敌人（取 index 最小的一个）；没有返回 None。"""
+    for enemy in view.get("enemies", []):
+        if enemy.get("down"):
+            continue
+        pos = enemy.get("pos")
+        if pos is not None and (pos[0], pos[1]) == tile:
+            return enemy
+    return None
+
+
+def _attack_reachable(current, enemy, chapter_map):
+    """当前玩家能否攻击到该敌人（射程 + 视线，复用 combat 的判定）。"""
+    pos = current.get("pos", [0, 0])
+    enemy_pos = enemy.get("pos")
+    if enemy_pos is None:
+        return False
+    weapon_range = int(current.get("range", 1) or 1)
+    return in_range_and_sight(
+        (pos[0], pos[1]),
+        (enemy_pos[0], enemy_pos[1]),
+        weapon_range,
+        chapter_map.cells,
+    )
+
+
+def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
+    """鼠标点击 → 意图；点击未命中任何可操作目标时返回 None。
+
+    给了 ``your_seat`` 且当前回合不是这张座位时，不产生任何意图。
+    """
     if layout is None:
         layout = render.layout_for_view(chapter_map, view)
+    if your_seat is not None and view.get("current_seat") != your_seat:
+        return None
     x, y = position
     phase = view.get("phase")
     if phase == session_module.PHASE_OVER:
@@ -74,8 +106,7 @@ def handle_click(position, view, chapter_map, *, layout=None):
 
     # 地图格子
     if (
-        phase == session_module.PHASE_EXPLORE
-        and layout.map_x <= x < layout.map_x + layout.map_width
+        layout.map_x <= x < layout.map_x + layout.map_width
         and layout.map_y <= y < layout.map_y + layout.map_height
     ):
         current = render.current_player(view)
@@ -85,17 +116,28 @@ def handle_click(position, view, chapter_map, *, layout=None):
         tile_y = (y - layout.map_y) // layout.tile_size
         if chapter_map.cell_at(tile_x, tile_y) is None:
             return None
+        if phase == session_module.PHASE_COMBAT:
+            enemy = _enemy_at((tile_x, tile_y), view)
+            if enemy is None or not _attack_reachable(current, enemy, chapter_map):
+                return None
+            return {
+                "type": "action",
+                "action": "attack",
+                "target": enemy.get("index", 0),
+            }
         return _move_intent(current, tile_x, tile_y)
 
     return None
 
 
-def handle_key(key, view, chapter_map, *, layout=None):
+def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
     """键盘按键 → 意图；小写方向键 / WASD / e / enter。"""
     if not isinstance(key, str):
         return None
     if layout is None:
         layout = render.layout_for_view(chapter_map, view)
+    if your_seat is not None and view.get("current_seat") != your_seat:
+        return None
     key = key.lower()
     phase = view.get("phase")
     if phase == session_module.PHASE_OVER:
@@ -119,3 +161,36 @@ def handle_key(key, view, chapter_map, *, layout=None):
     if chapter_map.cell_at(*target) is None:
         return None
     return _move_intent(current, target[0], target[1])
+
+
+# ---- 大厅输入 ----
+
+
+def _lobby_seat(lobby, seat):
+    for entry in lobby.get("seats", []):
+        if entry.get("seat") == seat:
+            return entry
+    return None
+
+
+def handle_lobby_click(position, lobby, *, layout=None, your_seat=None):
+    """大厅点击：准备/取消准备按钮 → ``{"type":"ready","ready":bool}``；
+    Host（seat 1）在可开局时点开始按钮 → ``{"type":"start"}``。
+    """
+    if layout is None:
+        capacity = len(lobby.get("seats", [])) or 4
+        layout = render.make_lobby_layout(capacity)
+    x, y = position
+    if _inside(layout.ready_rect, x, y):
+        seat = _lobby_seat(lobby, your_seat)
+        if seat is None:
+            return None
+        if your_seat == 1:
+            # Host 始终准备，不能取消。
+            return None
+        return {"type": "ready", "ready": not seat.get("ready")}
+    if _inside(layout.start_rect, x, y):
+        if your_seat == 1 and lobby.get("can_start"):
+            return {"type": "start"}
+        return None
+    return None

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from game import config
 from game import session as session_module
 from game import board as board_module
+from game.combat import in_range_and_sight
 
 BACKGROUND = (245, 240, 225)
 TILE_COLORS = {
@@ -27,6 +28,12 @@ DANGER = (170, 40, 40)
 PLAYER_COLOR = (30, 110, 210)
 BUTTON_COLOR = (200, 200, 190)
 PANEL_BG = (255, 255, 250)
+ENEMY_COLOR = (180, 60, 50)
+ENEMY_RANGED_COLOR = (130, 70, 160)
+ENEMY_DOWN_COLOR = (150, 150, 150)
+RANGE_HIGHLIGHT = (255, 215, 90)
+MY_SEAT_COLOR = (255, 236, 170)
+OTHER_SEAT_COLOR = (238, 238, 238)
 MARKER_SYMBOLS = {
     board_module.MARKER_SPAWN: "S",
     board_module.MARKER_EXIT: "E",
@@ -166,16 +173,51 @@ def _tile_rect(x: int, y: int, layout: Layout):
     )
 
 
+def enemy_color(enemy):
+    """敌人颜色：近战/远程可区分，倒地用灰色。"""
+    if enemy.get("down"):
+        return ENEMY_DOWN_COLOR
+    if int(enemy.get("range", 1) or 1) > 1:
+        return ENEMY_RANGED_COLOR
+    return ENEMY_COLOR
+
+
+def attack_tiles(view, chapter_map):
+    """战斗阶段当前玩家的攻击范围：射程内且（远程）有视线。"""
+    if view.get("phase") != session_module.PHASE_COMBAT:
+        return set()
+    player = current_player(view)
+    if player is None:
+        return set()
+    pos = player.get("pos", [0, 0])
+    weapon_range = int(player.get("range", 1) or 1)
+    return {
+        point
+        for point in chapter_map.cells
+        if in_range_and_sight(
+            (pos[0], pos[1]), point, weapon_range, chapter_map.cells
+        )
+    }
+
+
 def _draw_map(canvas, chapter_map, view, layout: Layout):
     players_by_pos = {}
     for player in view.get("players", []):
         pos = player.get("pos", [0, 0])
         players_by_pos.setdefault((pos[0], pos[1]), []).append(player)
+    enemies_by_pos = {}
+    for enemy in view.get("enemies", []):
+        pos = enemy.get("pos")
+        if pos is not None:
+            enemies_by_pos.setdefault((pos[0], pos[1]), []).append(enemy)
+    highlight = attack_tiles(view, chapter_map)
 
     for (x, y), cell in chapter_map.cells.items():
         rx, ry, rw, rh = _tile_rect(x, y, layout)
         fill = TILE_COLORS.get(cell.terrain, TILE_COLORS[config.TERRAIN_PASSABLE])
         canvas.rect(rx, ry, rw, rh, fill, TILE_OUTLINE)
+        if (x, y) in highlight:
+            canvas.rect(rx, ry, rw, rh, RANGE_HIGHLIGHT, None)
         if cell.event_id:
             canvas.text(rx + 13, ry + 11, "?", ACCENT, size=20)
         for row, marker in enumerate(cell.markers):
@@ -205,9 +247,27 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 (255, 255, 255),
                 size=12,
             )
+        enemies = enemies_by_pos.get((x, y), [])
+        for index, enemy in enumerate(enemies):
+            offset = index * 4
+            canvas.rect(
+                rx + 4 + offset,
+                ry + 4 + offset,
+                rw - 8 - offset,
+                rh - 8 - offset,
+                enemy_color(enemy),
+                None,
+            )
+            canvas.text(
+                rx + 7 + offset,
+                ry + 6 + offset,
+                enemy.get("name", "?"),
+                (255, 255, 255),
+                size=12,
+            )
 
 
-def _draw_status(canvas, view, layout: Layout):
+def _draw_status(canvas, view, layout: Layout, your_seat=None):
     phase = view.get("phase", "")
     current = current_player(view)
     canvas.text(
@@ -218,25 +278,24 @@ def _draw_status(canvas, view, layout: Layout):
         size=20,
     )
     if current is not None:
-        canvas.text(
-            layout.map_x,
-            layout.map_y - 22,
+        line = (
             f"当前玩家：{current.get('name', '')}（seat {current.get('seat')}） "
-            f"移动力 {current.get('move_points', 0)}",
-            TEXT_COLOR,
-            size=16,
+            f"移动力 {current.get('move_points', 0)}"
         )
     else:
-        canvas.text(
-            layout.map_x,
-            layout.map_y - 22,
-            "当前玩家：—",
-            TEXT_COLOR,
-            size=16,
-        )
+        line = "当前玩家：—"
+    if your_seat is not None:
+        line += f" ｜ 你的座位：seat {your_seat}"
+    canvas.text(
+        layout.map_x,
+        layout.map_y - 22,
+        line,
+        TEXT_COLOR,
+        size=16,
+    )
 
 
-def _draw_panel(canvas, view, layout: Layout):
+def _draw_panel(canvas, view, layout: Layout, your_seat=None):
     canvas.rect(layout.panel_x, 0, layout.panel_width + 8, layout.height, PANEL_BG, None)
     canvas.text(layout.panel_x, 16, "战斗面板", TEXT_COLOR, size=20)
 
@@ -268,15 +327,22 @@ def _draw_panel(canvas, view, layout: Layout):
     for index, player in enumerate(view.get("players", [])):
         row_x, row_y, row_w, row_h = player_row_rect(index, layout)
         current = player.get("seat") == view.get("current_seat")
-        fill = (225, 235, 250) if current else (250, 250, 250)
+        mine = your_seat is not None and player.get("seat") == your_seat
+        if mine:
+            fill = MY_SEAT_COLOR
+        elif current:
+            fill = (225, 235, 250)
+        else:
+            fill = OTHER_SEAT_COLOR
         canvas.rect(row_x, row_y, row_w, row_h, fill, TILE_OUTLINE)
         state = (
             "倒地" if player.get("downed") else f"HP {player.get('hp', 0)}/{player.get('max_hp', 0)}"
         )
+        prefix = "★ " if mine else ""
         canvas.text(
             layout.panel_x + 6,
             row_y + 4,
-            f"seat {player.get('seat')} {player.get('name', '')} {state}"
+            f"{prefix}seat {player.get('seat')} {player.get('name', '')} {state}"
             f" 移动力 {player.get('move_points', 0)}",
             TEXT_COLOR,
             size=13,
@@ -306,14 +372,105 @@ def _draw_panel(canvas, view, layout: Layout):
         )
 
 
-def render(canvas, view, chapter_map, *, layout=None) -> Layout:
+def render(canvas, view, chapter_map, *, layout=None, your_seat=None) -> Layout:
     """把快照画到画布上；返回实际使用的布局（输入层可复用）。"""
     if layout is None:
         layout = layout_for_view(chapter_map, view)
     canvas.clear(BACKGROUND)
-    _draw_status(canvas, view, layout)
+    _draw_status(canvas, view, layout, your_seat=your_seat)
     _draw_map(canvas, chapter_map, view, layout)
-    _draw_panel(canvas, view, layout)
+    _draw_panel(canvas, view, layout, your_seat=your_seat)
+    return layout
+
+
+# ---- 大厅渲染 / 交互 ----
+
+
+@dataclass(frozen=True)
+class LobbyLayout:
+    """大厅界面布局：每个 seat 的行、准备按钮与开始按钮的位置。"""
+
+    width: int
+    height: int
+    row_y: int
+    row_height: int
+    ready_rect: tuple[int, int, int, int]
+    start_rect: tuple[int, int, int, int]
+
+
+def make_lobby_layout(capacity=4) -> LobbyLayout:
+    width = 560
+    margin = 30
+    row_y = 90
+    row_height = 40
+    ready_y = row_y + capacity * row_height + 24
+    return LobbyLayout(
+        width=width,
+        height=ready_y + 64,
+        row_y=row_y,
+        row_height=row_height,
+        ready_rect=(margin, ready_y, 200, 44),
+        start_rect=(margin + 220, ready_y, 160, 44),
+    )
+
+
+def lobby_row_rect(index: int, layout: LobbyLayout) -> tuple[int, int, int, int]:
+    return (30, layout.row_y + index * layout.row_height, layout.width - 60, layout.row_height)
+
+
+def lobby_seat_text(seat, player=None, your_seat=None):
+    """单个 seat 的一行说明：名字、准备状态与占用情况。"""
+    number = seat.get("seat")
+    name = player.get("name", "") if player else ""
+    mark = "我的" if your_seat is not None and number == your_seat else ""
+    if not seat.get("occupied"):
+        state = "空缺"
+    elif seat.get("ready"):
+        state = "已准备"
+    else:
+        state = "未准备"
+    parts = [f"seat {number}"]
+    if name:
+        parts.append(name)
+    parts.append(state)
+    if mark:
+        parts.append(f"（{mark}）")
+    return " ".join(parts)
+
+
+def render_lobby(canvas, lobby, *, players=None, your_seat=None) -> LobbyLayout:
+    """渲染大厅：每个 seat 的名字与准备/未准备状态、准备与开始按钮。"""
+    capacity = len(lobby.get("seats", [])) or 4
+    layout = make_lobby_layout(capacity)
+    canvas.clear(BACKGROUND)
+    canvas.text(30, 24, "房间准备", TEXT_COLOR, size=24)
+    by_seat = {
+        player.get("seat"): player for player in (players or [])
+    }
+    for index, seat in enumerate(lobby.get("seats", [])):
+        x, y, w, h = lobby_row_rect(index, layout)
+        mine = your_seat is not None and seat.get("seat") == your_seat
+        canvas.rect(
+            x, y, w, h,
+            MY_SEAT_COLOR if mine else OTHER_SEAT_COLOR,
+            TILE_OUTLINE,
+        )
+        canvas.text(
+            x + 10,
+            y + 10,
+            lobby_seat_text(seat, by_seat.get(seat.get("seat")), your_seat),
+            TEXT_COLOR,
+            size=16,
+        )
+
+    ready_rect = layout.ready_rect
+    canvas.rect(*ready_rect[:2], ready_rect[2], ready_rect[3], BUTTON_COLOR, TILE_OUTLINE)
+    canvas.text(ready_rect[0] + 70, ready_rect[1] + 10, "准备 / 取消", TEXT_COLOR, size=16)
+    if your_seat == 1:
+        start_rect = layout.start_rect
+        fill = ACCENT if lobby.get("can_start") else MUTED
+        canvas.rect(start_rect[0], start_rect[1], start_rect[2], start_rect[3], fill, TILE_OUTLINE)
+        canvas.text(start_rect[0] + 40, start_rect[1] + 10, "开始", (255, 255, 255), size=16)
     return layout
 
 
