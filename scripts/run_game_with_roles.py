@@ -1,4 +1,16 @@
-"""不碰任何队友代码，hook run_pygame 在 render 之后 blit 角色图。"""
+"""角色贴图 smoke test。
+
+不碰 main.py 任何东西；只用公开 API：
+  - board.load_map
+  - session.GameSession (公开)
+  - character.PlayerCharacter (公开)
+  - ui.render.make_layout / render / PygameCanvas (公开)
+  - pygame.display / pygame.image / pygame.font
+
+Windows GBK 友好：不打印非 ASCII 字符。
+
+用法：python scripts/run_game_with_roles.py
+"""
 from __future__ import annotations
 
 import sys
@@ -9,13 +21,12 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import pygame
 
-from game import main as main_mod
 from game import board as board_module
+from game.character import PlayerCharacter
+from game.main import build_local_session
 from game.ui import render as ui_render
 
-TILE_SIZE = 48
 ASSETS = ROOT / "assets"
-
 ROLE_IMG = {
     "战士": "char_warrior.png",
     "游侠": "char_ranger.png",
@@ -24,77 +35,53 @@ ROLE_IMG = {
 }
 
 
-def blit_roles(screen, layout, players):
+def _blit_role_images(screen, layout, players):
+    """在 render() 的蓝方块之上贴奶蛙角色图。tile_size 从 layout 读，不硬编码。"""
+    tile = layout.tile_size
     for char in players:
         img_path = ASSETS / ROLE_IMG.get(char.role, "char_warrior.png")
         if not img_path.exists():
             continue
         img = pygame.image.load(str(img_path)).convert_alpha()
-        px = layout.map_x + char.x * TILE_SIZE
-        py = layout.map_y + char.y * TILE_SIZE
-        iw, ih = img.get_size()
-        bx = px + (TILE_SIZE - iw) // 2
-        by = py + (TILE_SIZE - ih) // 2
-        screen.blit(img, (bx, by))
+        cx = layout.map_x + char.x * tile + (tile - img.get_width()) // 2
+        cy = layout.map_y + char.y * tile + (tile - img.get_height()) // 2
+        screen.blit(img, (cx, cy))
 
 
 def main():
-    session = main_mod.build_local_session(chapter="chapter1", player_count=4)
     chapter_map = board_module.load_map(
         "chapter1",
         maps_dir=ROOT / "data" / "maps",
         events_dir=ROOT / "data" / "events",
     )
-    controller = main_mod.LocalController(session, chapter_map)
-    controller.view = session.snapshot()
+    session = build_local_session(chapter="chapter1", player_count=4)
+    # build_local_session 默认 4 玩家在 (0,0)(1,0)(2,0)(3,0) 一排；挪到 2x2
+    for char, (x, y) in zip(session.players, [(0, 0), (1, 0), (0, 1), (1, 1)]):
+        char.x, char.y = x, y
+    view = session.snapshot()
 
-    # 手动起 pygame（不走 run_pygame 内部函数，直接在循环里 hook）
-    pygame = main_mod._load_pygame()
     pygame.display.init()
     pygame.font.init()
-    pygame.display.set_caption(f"{main_mod.config.GAME_NAME} 角色贴图测试")
+    pygame.display.set_caption("pyProject 角色贴图 smoke test")
 
-    layout = ui_render.layout_for_view(chapter_map, controller.view)
+    layout = ui_render.layout_for_view(chapter_map, view)
     screen = pygame.display.set_mode((layout.width, layout.height))
     canvas = ui_render.PygameCanvas(screen)
 
     clock = pygame.time.Clock()
-    running = True
-
-    while running:
+    while True:
         for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif not main_mod._handle_event(
-                pygame, controller, chapter_map, layout, event
+            if event.type == pygame.QUIT or (
+                event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
             ):
-                if event.type == pygame.KEYDOWN:
-                    running = False
+                pygame.quit()
+                print("退出完成")
+                return
 
-        controller.poll()
-        view = controller.view
-        layout = ui_render.layout_for_view(chapter_map, view)
-        if screen.get_size() != (layout.width, layout.height):
-            screen = pygame.display.set_mode((layout.width, layout.height))
-            canvas = ui_render.PygameCanvas(screen)
-
-        # 1) 正式 render（shangfendaji/Willow 写的）
         ui_render.render(canvas, view, chapter_map, layout=layout)
-
-        # 2) 额外贴角色图（我的 hook，不改队友代码）
-        blit_roles(screen, layout, session.players)
-
-        # 3) 右下角提示
-        canvas.text(
-            layout.width - 260, layout.height - 22,
-            "[角色贴图测试] ESC 退出", (17, 85, 204), size=12,
-        )
-
+        _blit_role_images(screen, layout, session.players)
         pygame.display.flip()
         clock.tick(30)
-
-    pygame.quit()
-    print("✅ 退出")
 
 
 if __name__ == "__main__":
