@@ -168,23 +168,15 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
 # ---- 大厅输入 ----
 
 
-def _lobby_seat(lobby, seat):
-    for entry in lobby.get("seats", []):
-        if entry.get("seat") == seat:
-            return entry
-    return None
-
-
 def handle_lobby_click(position, lobby, *, layout=None, your_seat=None):
     """大厅点击：准备/取消准备按钮 → ``{"type":"ready","ready":bool}``；
     Host（seat 1）在可开局时点开始按钮 → ``{"type":"start"}``。
     """
     if layout is None:
-        capacity = len(lobby.get("seats", [])) or 4
-        layout = render.make_lobby_layout(capacity)
+        layout = render.make_lobby_layout(render.lobby_capacity(lobby))
     x, y = position
-    if _inside(layout.ready_rect, x, y):
-        seat = _lobby_seat(lobby, your_seat)
+    if _inside(layout.prepare_rect, x, y):
+        seat = render.lobby_seat(lobby, your_seat)
         if seat is None:
             return None
         if your_seat == HOST_SEAT:

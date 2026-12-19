@@ -31,6 +31,7 @@ from game import menu as menu_module
 from game.character import PlayerCharacter
 from game.combat import CombatResolver
 from game.event import EventEngine
+from game.lobby import HOST_SEAT
 from game.net.client import Client, ClientError
 from game.net.server import ERROR, GAME_OVER, LOBBY, STARTED, Server
 from game.session import (
@@ -499,11 +500,8 @@ def _handle_lobby_event(pygame, controller, lobby, layout, event):
         return True
     your_seat = getattr(controller, "seat", None)
     if event.type == pygame.KEYDOWN and pygame.key.name(event.key).lower() == "r":
-        seat = next(
-            (s for s in lobby.get("seats", []) if s.get("seat") == your_seat),
-            None,
-        )
-        if seat is not None and your_seat != 1:
+        seat = ui_render.lobby_seat(lobby, your_seat)
+        if seat is not None and your_seat != HOST_SEAT:
             controller.dispatch({"type": "ready", "ready": not seat.get("ready")})
         return True
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -515,8 +513,8 @@ def _handle_lobby_event(pygame, controller, lobby, layout, event):
     return True
 
 
-def _lobby_of(controller):
-    """控制器当前的大厅快照；还没进房间（或已开局）时返回 None。"""
+def _unstarted_lobby(controller):
+    """控制器当前尚未开局的大厅快照；还没进房间或已开局时返回 None。"""
     lobby = getattr(controller, "lobby_view", None)
     if not lobby or lobby.get("started"):
         return None
@@ -545,11 +543,11 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
             controller.poll()
             view = controller.view
             chapter_map = controller.chapter_map
-            lobby = _lobby_of(controller)
+            lobby = _unstarted_lobby(controller)
 
             if lobby is not None:
                 layout = ui_render.make_lobby_layout(
-                    len(lobby.get("seats", [])) or 4
+                    ui_render.lobby_capacity(lobby)
                 )
                 if screen is None or screen.get_size() != (
                     layout.width, layout.height
@@ -563,13 +561,14 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
                         break
                 if not running:
                     break
-                lobby = _lobby_of(controller)
+                lobby = _unstarted_lobby(controller)
                 if lobby is not None:
                     ui_render.render_lobby(
                         canvas,
                         lobby,
                         players=view.get("players") if view else None,
                         your_seat=getattr(controller, "seat", None),
+                        notice=controller.notice,
                     )
                     pygame.display.flip()
                     clock.tick(fps)
@@ -701,9 +700,8 @@ def _menu_key_text(pygame, event):
 def launch_action(action, chapter=DEFAULT_CHAPTER):
     """把主菜单决定接到既有开局流程，与命令行共用同一套入口。
 
-    图形模式暂未提供准备 / 开局按钮：开房沿用 ``host_game`` 的
-    ``require_start``，进房后在对局开始前的意图会被 Host 拒绝；ready / start
-    的界面入口由 #42（端到端联机准备流程）跟踪，不属入口接线的范围。
+    图形模式已有大厅界面：进房后先画大厅（准备 / 开始），全员准备后 Host
+    点开始时由服务器广播「对局开始」，然后进入对局界面。
     """
     if action.kind == menu_module.ACTION_SINGLE:
         chapter_map = board.load_map(chapter)

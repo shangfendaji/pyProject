@@ -524,7 +524,7 @@ def test_your_seat_blocks_intents_when_not_current_seat():
     )
 
 
-def test_lobby_ready_click_toggles_ready_for_non_host():
+def test_lobby_prepare_click_toggles_prepare_state_for_non_host():
     lobby = {
         "type": "lobby",
         "capacity": 2,
@@ -537,8 +537,8 @@ def test_lobby_ready_click_toggles_ready_for_non_host():
     }
     layout = render.make_lobby_layout(2)
     click = (
-        layout.ready_rect[0] + layout.ready_rect[2] // 2,
-        layout.ready_rect[1] + layout.ready_rect[3] // 2,
+        layout.prepare_rect[0] + layout.prepare_rect[2] // 2,
+        layout.prepare_rect[1] + layout.prepare_rect[3] // 2,
     )
 
     assert input_module.handle_lobby_click(

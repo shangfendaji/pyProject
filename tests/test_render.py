@@ -471,7 +471,7 @@ def test_your_seat_label_only_marks_that_seat():
     assert "seat 2" in seat_labels[0]
 
 
-def test_lobby_render_shows_seat_names_ready_state_and_buttons():
+def test_lobby_render_shows_seat_names_prepare_state_and_buttons():
     lobby = {
         "type": "lobby",
         "capacity": 3,

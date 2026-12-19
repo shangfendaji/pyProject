@@ -402,7 +402,7 @@ def test_main_menu_closed_without_choice_exits_cleanly(monkeypatch):
 class RecordingClient:
     def __init__(self, *args, **kwargs):
         self.intents = []
-        self.readies = []
+        self.prepare_flags = []
         self.starts = 0
 
     def connect(self, claim_token=None):
@@ -412,7 +412,7 @@ class RecordingClient:
         self.intents.append(intent)
 
     def send_ready(self, ready=True):
-        self.readies.append(ready)
+        self.prepare_flags.append(ready)
 
     def send_start(self):
         self.starts += 1
@@ -421,7 +421,7 @@ class RecordingClient:
         pass
 
 
-def test_remote_dispatch_sends_ready_and_start_as_top_level_messages():
+def test_remote_dispatch_sends_prepare_and_start_as_top_level_messages():
     controller = main_module.RemoteController(board.load_map("chapter1"))
     client = RecordingClient()
     controller.client = client
@@ -431,7 +431,7 @@ def test_remote_dispatch_sends_ready_and_start_as_top_level_messages():
     controller.dispatch({"type": "start"})
     controller.dispatch({"type": "action", "action": "end_turn"})
 
-    assert client.readies == [True, False]
+    assert client.prepare_flags == [True, False]
     assert client.starts == 1
     assert client.intents == [{"type": "action", "action": "end_turn"}]
 

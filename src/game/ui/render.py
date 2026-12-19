@@ -404,7 +404,7 @@ class LobbyLayout:
     height: int
     row_y: int
     row_height: int
-    ready_rect: tuple[int, int, int, int]
+    prepare_rect: tuple[int, int, int, int]
     start_rect: tuple[int, int, int, int]
 
 
@@ -413,15 +413,28 @@ def make_lobby_layout(capacity=4) -> LobbyLayout:
     margin = 30
     row_y = 90
     row_height = 40
-    ready_y = row_y + capacity * row_height + 24
+    prepare_y = row_y + capacity * row_height + 24
     return LobbyLayout(
         width=width,
-        height=ready_y + 64,
+        height=prepare_y + 64,
         row_y=row_y,
         row_height=row_height,
-        ready_rect=(margin, ready_y, 200, 44),
-        start_rect=(margin + 220, ready_y, 160, 44),
+        prepare_rect=(margin, prepare_y, 200, 44),
+        start_rect=(margin + 220, prepare_y, 160, 44),
     )
+
+
+def lobby_capacity(lobby):
+    """大厅快照的座位容量：优先用 ``capacity``，缺字段时按 seats 数量。"""
+    return int(lobby.get("capacity") or len(lobby.get("seats", [])) or 4)
+
+
+def lobby_seat(lobby, seat):
+    """大厅快照里 seat 号对应的条目；没有返回 None。"""
+    for entry in lobby.get("seats", []):
+        if entry.get("seat") == seat:
+            return entry
+    return None
 
 
 def lobby_row_rect(index: int, layout: LobbyLayout) -> tuple[int, int, int, int]:
@@ -448,10 +461,9 @@ def lobby_seat_text(seat, player=None, your_seat=None):
     return " ".join(parts)
 
 
-def render_lobby(canvas, lobby, *, players=None, your_seat=None) -> LobbyLayout:
-    """渲染大厅：每个 seat 的名字与准备/未准备状态、准备与开始按钮。"""
-    capacity = len(lobby.get("seats", [])) or 4
-    layout = make_lobby_layout(capacity)
+def render_lobby(canvas, lobby, *, players=None, your_seat=None, notice=None) -> LobbyLayout:
+    """渲染大厅：每个 seat 的名字与准备/未准备状态、准备与开始按钮、提示行。"""
+    layout = make_lobby_layout(lobby_capacity(lobby))
     canvas.clear(BACKGROUND)
     canvas.text(30, 24, "房间准备", TEXT_COLOR, size=24)
     by_seat = {
@@ -474,14 +486,22 @@ def render_lobby(canvas, lobby, *, players=None, your_seat=None) -> LobbyLayout:
         )
 
     if your_seat is not None and your_seat != HOST_SEAT:
-        ready_rect = layout.ready_rect
-        canvas.rect(ready_rect[0], ready_rect[1], ready_rect[2], ready_rect[3], BUTTON_COLOR, TILE_OUTLINE)
-        canvas.text(ready_rect[0] + 70, ready_rect[1] + 10, "准备 / 取消", TEXT_COLOR, size=16)
+        prepare_rect = layout.prepare_rect
+        canvas.rect(
+            prepare_rect[0], prepare_rect[1], prepare_rect[2], prepare_rect[3],
+            BUTTON_COLOR, TILE_OUTLINE,
+        )
+        canvas.text(
+            prepare_rect[0] + 70, prepare_rect[1] + 10,
+            "准备 / 取消", TEXT_COLOR, size=16,
+        )
     if your_seat == HOST_SEAT:
         start_rect = layout.start_rect
         fill = ACCENT if lobby.get("can_start") else MUTED
         canvas.rect(start_rect[0], start_rect[1], start_rect[2], start_rect[3], fill, TILE_OUTLINE)
         canvas.text(start_rect[0] + 40, start_rect[1] + 10, "开始", (255, 255, 255), size=16)
+    if notice:
+        canvas.text(30, layout.height - 26, notice, DANGER, size=14)
     return layout
 
 
