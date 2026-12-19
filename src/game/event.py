@@ -36,7 +36,13 @@ class EventResult:
     heal: dict[int, int] = field(default_factory=dict)           # seat -> 恢复量
     damage: dict[int, int] = field(default_factory=dict)          # seat -> 扣血量
     grant_weapon: dict[int, str] = field(default_factory=dict)    # seat -> 武器名
-    spawn_request: dict[str, list[str]] = field(default_factory=lambda: {"enemies": []})
+    spawn_request: dict[str, list[Any]] = field(
+        default_factory=lambda: {"enemies": []}
+    )
+    # enemies 每项形态（两种均可）：
+    #   1) "杂兵"            —— 敌种名字符串，摆放逻辑螺旋定位
+    #   2) {"name": "Boss", "position": [x, y]}  —— 敌种名 + 指定出场坐标
+    # event.py 仅校验 position 是 2 个整数列表；越界/阻挡由消费侧判定
     consumed: bool = True                                        # once 事件执行后标记消耗
 
 
@@ -144,18 +150,65 @@ class EventEngine:
         if result.consumed and consumed is not None:
             consumed.add(result.event_id)
 
+    # ---- spawn_request 校验 ----
+
+    @staticmethod
+    def _normalize_spawn(raw_spawn: list[Any]) -> list[Any]:
+        """校验并标准化 effect.spawn 列表。
+
+        接受两种形态：
+          - "敌种名"（str）
+          - {"name": "敌种名", "position": [x, y]}（dict），其中 position 必须是 2 个整数
+        越界/阻挡地形不在 event.py 校验，由消费侧摆放逻辑结算。
+        """
+        normalized: list[Any] = []
+        for item in raw_spawn:
+            if isinstance(item, str):
+                if not item:
+                    raise ValueError("spawn 敌种名不能为空字符串")
+                normalized.append(item)
+            elif isinstance(item, dict):
+                name = item.get("name")
+                pos = item.get("position")
+                if not isinstance(name, str) or not name:
+                    raise ValueError(
+                        f"spawn dict 项缺少合法 'name' 字段: {item!r}"
+                    )
+                if "position" in item:
+                    EventEngine._validate_position(pos, name)
+                normalized.append(item)
+            else:
+                raise TypeError(
+                    f"spawn 项必须是 str 或 dict, 得到 {type(item).__name__}: {item!r}"
+                )
+        return normalized
+
+    @staticmethod
+    def _validate_position(pos: Any, enemy_name: str) -> None:
+        """校验 position 是恰好 2 个整数的列表。"""
+        if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+            raise ValueError(
+                f"敌种 {enemy_name!r} 的 position 必须是 [x, y] 两元素列表, 得到 {pos!r}"
+            )
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in pos):
+            raise TypeError(
+                f"敌种 {enemy_name!r} 的 position 必须是两个整数, 得到 {pos!r}"
+            )
+
     # ---- 四类事件具体执行 ----
 
     def _run_combat(
         self, event_id: str, title: str, definition: dict
     ) -> EventResult:
         effect = definition["effect"]
+        raw_spawn = effect.get("spawn", [])
+        normalized = self._normalize_spawn(raw_spawn)
         return EventResult(
             event_id=event_id,
             title=title,
             kind="combat",
             message=effect.get("message", ""),
-            spawn_request={"enemies": list(effect.get("spawn", []))},
+            spawn_request={"enemies": normalized},
             consumed=self._default_once(definition),
         )
 
