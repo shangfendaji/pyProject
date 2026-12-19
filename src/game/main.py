@@ -461,32 +461,36 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
     """把一条 pygame 事件转成意图并交给控制器；返回是否继续主循环。"""
     if event.type == pygame.QUIT:
         return False
+    # 结束页 Esc 不直接退进程，让 handle_key 拦截成 over→quit
     if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-        return False
+        if getattr(controller, "view", {}).get("phase") != PHASE_OVER:
+            return False
     if getattr(controller, "finished", False):
         # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。
         return True
     your_seat = getattr(controller, "seat", None)
+    intent = None
     if event.type == pygame.KEYDOWN:
-        controller.dispatch(
-            ui_input.handle_key(
-                pygame.key.name(event.key),
-                controller.view,
-                chapter_map,
-                layout=layout,
-                your_seat=your_seat,
-            )
+        intent = ui_input.handle_key(
+            pygame.key.name(event.key),
+            controller.view,
+            chapter_map,
+            layout=layout,
+            your_seat=your_seat,
         )
     elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-        controller.dispatch(
-            ui_input.handle_click(
-                event.pos,
-                controller.view,
-                chapter_map,
-                layout=layout,
-                your_seat=your_seat,
-            )
+        intent = ui_input.handle_click(
+            event.pos,
+            controller.view,
+            chapter_map,
+            layout=layout,
+            your_seat=your_seat,
         )
+    # 结束页意图：拦截，不传给 session.step（session 不认识 type=over）
+    if intent and intent.get("type") == "over":
+        controller._over_action = intent.get("action")
+        return True
+    controller.dispatch(intent)
     return True
 
 
@@ -595,12 +599,25 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
             if screen is None or screen.get_size() != (layout.width, layout.height):
                 screen, canvas = _open_window(pygame, layout)
 
+            # 结束页：事件层需要 over 按钮 rect → 提前算好挂 view（不等 render）
+            if view.get("phase") == PHASE_OVER:
+                rect_menu, rect_quit = ui_render.over_button_rects(layout)
+                view["_over_menu_rect"] = rect_menu
+                view["_over_quit_rect"] = rect_quit
+
             for event in _next_events(pygame, pump):
                 if not _handle_event(pygame, controller, chapter_map, layout, event):
                     running = False
                     break
             if not running:
                 break
+
+            # 结束页按钮：to_menu → 重启主菜单循环；quit → 关窗
+            over_action = getattr(controller, "_over_action", None)
+            if over_action:
+                controller._over_action = None
+                pygame.quit()
+                return over_action  # "to_menu" 或 "quit"
 
             # 事件可能触发了敌人出场或换人，用最新快照渲染。
             view = controller.view
@@ -702,11 +719,18 @@ def launch_action(action, chapter=DEFAULT_CHAPTER):
 
     图形模式已有大厅界面：进房后先画大厅（准备 / 开始），全员准备后 Host
     点开始时由服务器广播「对局开始」，然后进入对局界面。
+
+    返回值：0 正常结束 / 1 联机失败 / "to_menu" 请求重启菜单循环。
     """
     if action.kind == menu_module.ACTION_SINGLE:
         chapter_map = board.load_map(chapter)
         session = build_local_session(chapter, action.players, chapter_map=chapter_map)
-        run_ui(LocalController(session, chapter_map))
+        result = run_ui(LocalController(session, chapter_map))
+        # run_ui 返回 None=正常关窗 或 "to_menu"=请求回主菜单；其他（测试 mock）→ 0
+        if result is None or result == 0 or result is False:
+            return 0
+        if result == "to_menu":
+            return "to_menu"
         return 0
     if action.kind == menu_module.ACTION_HOST:
         joined = host_game(
@@ -848,10 +872,14 @@ def main(argv=None) -> int:
 
     try:
         if sum(modes) == 0:
-            action = run_menu()
-            if action is None:
-                return 0
-            return launch_action(action, args.chapter)
+            # 菜单循环：对局结束后返回主菜单（to_menu）继续选
+            while True:
+                action = run_menu()
+                if action is None:
+                    return 0
+                result = launch_action(action, args.chapter)
+                if result != "to_menu":
+                    return result or 0
 
         if args.single:
             chapter_map = board.load_map(args.chapter)

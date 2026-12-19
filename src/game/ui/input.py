@@ -78,7 +78,13 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
         return None
     x, y = position
     phase = view.get("phase")
+
+    # 结束页两个按钮（render 把 rect 挂在 view 上）
     if phase == session_module.PHASE_OVER:
+        if _inside(view.get("_over_menu_rect", (0, 0, 0, 0)), x, y):
+            return {"type": "over", "action": "to_menu"}
+        if _inside(view.get("_over_quit_rect", (0, 0, 0, 0)), x, y):
+            return {"type": "over", "action": "quit"}
         return None
 
     # 结束回合按钮
@@ -142,7 +148,13 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
         return None
     key = key.lower()
     phase = view.get("phase")
+
+    # 结束页：Esc = 退出，Enter = 返回主菜单
     if phase == session_module.PHASE_OVER:
+        if key == "escape":
+            return {"type": "over", "action": "quit"}
+        if key in ("enter", "return"):
+            return {"type": "over", "action": "to_menu"}
         return None
 
     if key in ("enter", "return"):
