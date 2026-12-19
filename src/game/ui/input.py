@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from game import session as session_module
-from game.combat import in_range_and_sight
+from game.lobby import HOST_SEAT
 from game.ui import render
 
 DIRECTION_DELTAS = {
@@ -49,7 +49,7 @@ def _player_action_intent(view, target_seat):
 
 
 def _enemy_at(tile, view):
-    """地图格上的存活敌人（取 index 最小的一个）；没有返回 None。"""
+    """地图格上的存活敌人（列表里第一个）；没有返回 None。"""
     for enemy in view.get("enemies", []):
         if enemy.get("down"):
             continue
@@ -60,18 +60,11 @@ def _enemy_at(tile, view):
 
 
 def _attack_reachable(current, enemy, chapter_map):
-    """当前玩家能否攻击到该敌人（射程 + 视线，复用 combat 的判定）。"""
-    pos = current.get("pos", [0, 0])
+    """当前玩家能否攻击到该敌人（射程 + 视线，复用 render 的判定）。"""
     enemy_pos = enemy.get("pos")
     if enemy_pos is None:
         return False
-    weapon_range = int(current.get("range", 1) or 1)
-    return in_range_and_sight(
-        (pos[0], pos[1]),
-        (enemy_pos[0], enemy_pos[1]),
-        weapon_range,
-        chapter_map.cells,
-    )
+    return render.can_reach_tile(current, chapter_map, (enemy_pos[0], enemy_pos[1]))
 
 
 def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
@@ -97,12 +90,21 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
         if _inside(render.player_row_rect(index, layout), x, y):
             return _player_action_intent(view, player.get("seat"))
 
-    # 敌人面板：[0, len(enemies)) 的行
+    # 敌人面板：[0, len(enemies)) 的行；与地图敌人格同一套可达性判定
+    # （没有坐标的旧快照不做射程/视线过滤，保持面板行可直接点）
     if phase == session_module.PHASE_COMBAT:
+        current = render.current_player(view)
         for enemy in view.get("enemies", []):
             index = enemy.get("index", 0)
-            if _inside(render.enemy_row_rect(index, layout), x, y):
-                return {"type": "action", "action": "attack", "target": index}
+            if not _inside(render.enemy_row_rect(index, layout), x, y):
+                continue
+            if enemy.get("down"):
+                return None
+            if enemy.get("pos") is not None and (
+                current is None or not _attack_reachable(current, enemy, chapter_map)
+            ):
+                return None
+            return {"type": "action", "action": "attack", "target": index}
 
     # 地图格子
     if (
@@ -185,12 +187,12 @@ def handle_lobby_click(position, lobby, *, layout=None, your_seat=None):
         seat = _lobby_seat(lobby, your_seat)
         if seat is None:
             return None
-        if your_seat == 1:
+        if your_seat == HOST_SEAT:
             # Host 始终准备，不能取消。
             return None
         return {"type": "ready", "ready": not seat.get("ready")}
     if _inside(layout.start_rect, x, y):
-        if your_seat == 1 and lobby.get("can_start"):
+        if your_seat == HOST_SEAT and lobby.get("can_start"):
             return {"type": "start"}
         return None
     return None

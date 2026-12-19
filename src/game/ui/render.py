@@ -13,6 +13,7 @@ from game import config
 from game import session as session_module
 from game import board as board_module
 from game.combat import in_range_and_sight
+from game.lobby import HOST_SEAT
 
 BACKGROUND = (245, 240, 225)
 TILE_COLORS = {
@@ -182,6 +183,19 @@ def enemy_color(enemy):
     return ENEMY_COLOR
 
 
+def player_attack_range(player):
+    """玩家快照里的射程；缺字段时按近战 1 处理。"""
+    return int(player.get("range", 1) or 1)
+
+
+def can_reach_tile(player, chapter_map, point):
+    """该玩家能否攻击到 point：射程 + （远程）视线，复用 combat 的判定。"""
+    pos = player.get("pos", [0, 0])
+    return in_range_and_sight(
+        (pos[0], pos[1]), point, player_attack_range(player), chapter_map.cells
+    )
+
+
 def attack_tiles(view, chapter_map):
     """战斗阶段当前玩家的攻击范围：射程内且（远程）有视线。"""
     if view.get("phase") != session_module.PHASE_COMBAT:
@@ -189,14 +203,10 @@ def attack_tiles(view, chapter_map):
     player = current_player(view)
     if player is None:
         return set()
-    pos = player.get("pos", [0, 0])
-    weapon_range = int(player.get("range", 1) or 1)
     return {
         point
         for point in chapter_map.cells
-        if in_range_and_sight(
-            (pos[0], pos[1]), point, weapon_range, chapter_map.cells
-        )
+        if can_reach_tile(player, chapter_map, point)
     }
 
 
@@ -463,10 +473,11 @@ def render_lobby(canvas, lobby, *, players=None, your_seat=None) -> LobbyLayout:
             size=16,
         )
 
-    ready_rect = layout.ready_rect
-    canvas.rect(*ready_rect[:2], ready_rect[2], ready_rect[3], BUTTON_COLOR, TILE_OUTLINE)
-    canvas.text(ready_rect[0] + 70, ready_rect[1] + 10, "准备 / 取消", TEXT_COLOR, size=16)
-    if your_seat == 1:
+    if your_seat is not None and your_seat != HOST_SEAT:
+        ready_rect = layout.ready_rect
+        canvas.rect(ready_rect[0], ready_rect[1], ready_rect[2], ready_rect[3], BUTTON_COLOR, TILE_OUTLINE)
+        canvas.text(ready_rect[0] + 70, ready_rect[1] + 10, "准备 / 取消", TEXT_COLOR, size=16)
+    if your_seat == HOST_SEAT:
         start_rect = layout.start_rect
         fill = ACCENT if lobby.get("can_start") else MUTED
         canvas.rect(start_rect[0], start_rect[1], start_rect[2], start_rect[3], fill, TILE_OUTLINE)

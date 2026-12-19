@@ -267,6 +267,66 @@ def test_explore_end_turn_intent_works_with_real_session():
     assert game_session.current_seat == 2
 
 
+def test_click_enemy_row_and_map_tile_apply_same_reachability():
+    chapter_map = load_map("chapter1")
+    view = combat_view(
+        player_range=1,
+        enemies=[
+            {
+                "index": 0,
+                "name": "射手",
+                "hp": 6,
+                "max_hp": 6,
+                "boss": False,
+                "down": False,
+                "pos": [3, 0],
+                "range": 3,
+                "move_points": 3,
+            }
+        ],
+    )
+    layout = render.layout_for_view(chapter_map, view)
+    row = render.enemy_row_rect(0, layout)
+
+    panel_intent = input_module.handle_click(
+        (row[0] + 80, row[1] + row[3] // 2), view, chapter_map, layout=layout
+    )
+    map_intent = input_module.handle_click(
+        tile_center(layout, 3, 0), view, chapter_map, layout=layout
+    )
+
+    assert panel_intent is None
+    assert map_intent is None
+
+
+def test_click_down_enemy_row_returns_none():
+    chapter_map = load_map("chapter1")
+    view = combat_view(
+        enemies=[
+            {
+                "index": 0,
+                "name": "杂兵",
+                "hp": 0,
+                "max_hp": 8,
+                "boss": False,
+                "down": True,
+                "pos": [1, 0],
+                "range": 1,
+                "move_points": 0,
+            }
+        ]
+    )
+    layout = render.layout_for_view(chapter_map, view)
+    row = render.enemy_row_rect(0, layout)
+
+    assert (
+        input_module.handle_click(
+            (row[0] + 80, row[1] + row[3] // 2), view, chapter_map, layout=layout
+        )
+        is None
+    )
+
+
 def test_combat_attack_and_heal_intents_work_with_real_session():
     import random
 
