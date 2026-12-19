@@ -33,6 +33,8 @@ class LoopbackClient:
     def __init__(self, port, timeout=2.0):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.buffer = b""
+        # 入房握手：服务器按 hello 分配 seat 后回欢迎快照。
+        self.sock.sendall(protocol.encode_message({"type": "hello"}))
 
     def send_intent(self, intent):
         self.sock.sendall(

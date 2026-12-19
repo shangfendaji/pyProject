@@ -15,6 +15,7 @@ from game.net import protocol
 INTENT = "intent"
 READY = "ready"
 START = "start"
+HELLO = "hello"
 CLAIM_HOST = "claim_host"
 DISCONNECT_REASON = "与 Host 的连接已断开，请重开本局"
 
@@ -52,9 +53,11 @@ class Client:
 
     # ---- 生命周期 ----
 
-    def connect(self):
-        """连接 Host 并开始后台接收广播。
+    def connect(self, claim_token=None):
+        """连接 Host，先发入房消息，再开始后台接收广播。
 
+        入房消息决定 seat：普通玩家发 ``hello`` 由服务器按顺序分配；
+        开房者传 ``claim_token`` 发 ``claim_host`` 认领预留的 seat 1。
         一个实例一次生命周期：close() 或断线之后不能再 connect()，
         需要重连请新建实例。
         """
@@ -72,6 +75,10 @@ class Client:
                 self._close_socket(sock)
                 raise ClientError("客户端已关闭，需新建实例")
             self._sock = sock
+        if claim_token is None:
+            self.send_message({"type": HELLO})
+        else:
+            self.send_message({"type": CLAIM_HOST, "token": claim_token})
         self._reader = threading.Thread(
             target=self._read_loop, args=(sock,), name="game-client-recv", daemon=True
         )
@@ -125,10 +132,6 @@ class Client:
     def send_start(self):
         """请求开局（仅 Host 有效，服务器会校验准备状态）。"""
         self.send_message({"type": START})
-
-    def send_claim_host(self, token):
-        """开房者认领预留的 Host 座位（seat 1）。"""
-        self.send_message({"type": CLAIM_HOST, "token": token})
 
     # ---- 接收 ----
 

@@ -71,8 +71,13 @@ class LoopbackClient:
         self.sock.close()
 
 
-def connect(server):
-    return LoopbackClient(server.port)
+def connect(server, claim_token=None):
+    client = LoopbackClient(server.port)
+    if claim_token is None:
+        client.send_message({"type": "hello"})
+    else:
+        client.send_message({"type": "claim_host", "token": claim_token})
+    return client
 
 
 def welcome(client):
@@ -229,7 +234,9 @@ def test_intents_are_rejected_before_game_starts():
     server = Server(make_session(), port=0, require_start=True).start()
     try:
         host = connect(server)
+        teammate = connect(server)
         welcome(host)
+        welcome(teammate)
 
         host.send_message({"type": "intent", "intent": {"type": "end_turn"}})
 
@@ -239,12 +246,18 @@ def test_intents_are_rejected_before_game_starts():
         assert server.session.current_seat == 1
         assert server.session.log == []
 
-        server.lobby.started = True
+        teammate.send_ready()
+        lobby_of(host, lambda message: message["can_start"] is True)
+        host.send_start()
+        host.recv_until(lambda message: message.get("type") == "started")
+        teammate.recv_until(lambda message: message.get("type") == "started")
+
         host.send_message({"type": "intent", "intent": {"type": "end_turn"}})
         settled = host.recv_until(
             lambda message: message.get("type") == "broadcast"
+            and message.get("current_seat") == 2
         )
-        assert settled["current_seat"] == 2
+        assert settled is not None
     finally:
         server.stop()
 
@@ -256,21 +269,49 @@ def test_host_claims_reserved_seat_with_token():
         remote = connect(server)
         assert welcome(remote)["your_seat"] == 2
 
-        host = connect(server)
-        assert welcome(host)["your_seat"] == 3
-
-        host.send_message({"type": "claim_host", "token": "错误令牌"})
-        denied = host.recv_until(lambda message: message.get("type") == "error")
+        impostor = connect(server, claim_token="错误令牌")
+        denied = impostor.recv_until(lambda message: message.get("type") == "error")
         assert denied["message"] == "无效的 Host 令牌"
 
-        host.send_message({"type": "claim_host", "token": server.host_token})
-        claimed = host.recv_until(
-            lambda message: message.get("type") == "broadcast"
-            and message.get("your_seat") == 1
-        )
-        assert claimed is not None
-        assert server.lobby.seat_of(server.lobby.conn_of(1)) == 1
+        host = connect(server, claim_token=server.host_token)
+        claimed = welcome(host)
+        assert claimed["your_seat"] == 1
         assert server.lobby.occupied_seats == (1, 2)
+    finally:
+        server.stop()
+
+
+def test_host_can_claim_even_when_remote_slots_are_full():
+    server = Server(make_session(2), port=0, reserve_host=True).start()
+    try:
+        # 远程先占满非 Host 名额（seat 2）。
+        remote = connect(server)
+        assert welcome(remote)["your_seat"] == 2
+
+        host = connect(server, claim_token=server.host_token)
+
+        assert welcome(host)["your_seat"] == 1
+        assert server.lobby.occupied_seats == (1, 2)
+    finally:
+        server.stop()
+
+
+def test_single_player_room_skips_ready_phase():
+    server = Server(
+        make_session(1), port=0, require_start=True, reserve_host=True
+    ).start()
+    try:
+        host = connect(server, claim_token=server.host_token)
+        assert welcome(host)["your_seat"] == 1
+        assert server.require_start is False
+
+        host.send_message({"type": "intent", "intent": {"type": "end_turn"}})
+        settled = host.recv_until(
+            lambda message: message.get("type") == "broadcast"
+            and "log" in message
+            and bool(message["log"])
+        )
+        assert settled is not None
     finally:
         server.stop()
 

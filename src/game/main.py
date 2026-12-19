@@ -256,16 +256,11 @@ def run_online(address, *, read, write, claim_token=None):
         address[0], address[1], on_broadcast=on_broadcast, on_disconnect=on_disconnect
     )
     try:
-        client.connect()
+        client.connect(claim_token=claim_token)
     except OSError as exc:
         write(f"连接 Host 失败：{exc}")
         return False
     emit(f"已加入房间 {address[0]}:{address[1]}")
-    if claim_token is not None:
-        try:
-            client.send_claim_host(claim_token)
-        except ClientError as exc:
-            emit(f"认领 Host 座位失败：{exc}")
     emit(HELP_TEXT)
     emit("联机指令：ready（准备）、unready（取消准备）、start（仅 Host 开局）")
 
@@ -352,15 +347,18 @@ class RemoteController:
         self.lobby_view = None
         self._lock = threading.Lock()
 
-    def connect(self, address, *, client_factory=Client):
-        """建立连接并挂上广播/断线回调；失败抛 OSError（由入口提示）。"""
+    def connect(self, address, *, client_factory=Client, claim_token=None):
+        """建立连接并挂上广播/断线回调；失败抛 OSError（由入口提示）。
+
+        `claim_token` 非空时以 Host 身份认领 seat 1。
+        """
         self.client = client_factory(
             address[0],
             address[1],
             on_broadcast=self.on_broadcast,
             on_disconnect=self.on_disconnect,
         )
-        self.client.connect()
+        self.client.connect(claim_token=claim_token)
         return self
 
     def dispatch(self, intent):
@@ -546,15 +544,12 @@ def run_online_ui(
     """联机图形界面：连 Host、收发意图与广播；返回是否成功加入过房间。"""
     controller = RemoteController(chapter_map)
     try:
-        controller.connect(address, client_factory=client_factory)
+        controller.connect(
+            address, client_factory=client_factory, claim_token=claim_token
+        )
     except OSError as exc:
         print(f"连接 Host 失败：{exc}")
         return False
-    if claim_token is not None:
-        try:
-            controller.client.send_claim_host(claim_token)
-        except ClientError as exc:
-            print(f"认领 Host 座位失败：{exc}")
     try:
         run_ui(controller, pump=pump, frames=frames)
     finally:

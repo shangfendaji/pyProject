@@ -133,7 +133,7 @@ def test_run_ui_stops_sending_input_after_disconnect():
             self.sent = []
             created["client"] = self
 
-        def connect(self):
+        def connect(self, claim_token=None):
             pass
 
         def send_intent(self, intent):
@@ -168,7 +168,7 @@ def test_run_online_ui_connects_with_injected_client(capsys):
             self.closed = False
             created["client"] = self
 
-        def connect(self):
+        def connect(self, claim_token=None):
             self.on_broadcast(view)
 
         def send_intent(self, intent):
@@ -194,7 +194,7 @@ def test_run_online_ui_reports_connection_failure(capsys):
         def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
             pass
 
-        def connect(self):
+        def connect(self, claim_token=None):
             raise OSError("拒绝连接")
 
     joined = main_module.run_online_ui(

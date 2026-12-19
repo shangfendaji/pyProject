@@ -174,6 +174,34 @@ def test_host_game_opens_room_and_joins_locally():
     assert any("已加入房间" in line for line in output)
 
 
+def test_host_game_with_single_player_can_enter_game():
+    """--players 1 的单人调试房没有准备阶段：连上即可操作（回归）。"""
+    inbox = queue.Queue()
+    output = []
+    result = {}
+
+    def target():
+        result["joined"] = main_module.host_game(
+            0, player_count=1, read=inbox.get, write=output.append
+        )
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    try:
+        assert wait_until(
+            lambda: any("你的座位：seat 1" in line for line in output)
+        )
+        inbox.put("end")
+        inbox.put("quit")
+        thread.join(timeout=3)
+    finally:
+        if thread.is_alive():
+            inbox.put("quit")
+
+    assert result["joined"] is True
+    assert not any("对局尚未开始" in line for line in output)
+
+
 def test_main_rejects_multiple_modes(capsys):
     assert main_module.main(["--single", "--host"]) == 1
 

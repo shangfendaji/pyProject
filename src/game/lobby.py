@@ -20,12 +20,16 @@ class LobbyError(RuntimeError):
 class Lobby:
     """一间房间在准备阶段的连接 / 座位 / 准备状态。"""
 
-    def __init__(self, capacity=MAX_PLAYERS, *, reserve_host=False):
-        if not MIN_PLAYERS <= capacity <= MAX_PLAYERS:
+    def __init__(self, capacity=MAX_PLAYERS, *, min_players=MIN_PLAYERS, reserve_host=False):
+        if not 1 <= capacity <= MAX_PLAYERS:
+            raise ValueError(f"房间人数上限需在 1–{MAX_PLAYERS} 之间：{capacity}")
+        if not 1 <= min_players <= capacity:
             raise ValueError(
-                f"房间人数需在 {MIN_PLAYERS}–{MAX_PLAYERS} 之间：{capacity}"
+                f"开局人数下限需在 1–{capacity} 之间：{min_players}"
             )
         self.capacity = capacity
+        # min_players：开局人数下限（正式房间 2 人，单人调试房 1 人）。
+        self.min_players = min_players
         # reserve_host：seat 1 留给开房者认领（claim_host），不按连接顺序自动分配。
         self.reserve_host = reserve_host
         self.started = False
@@ -146,10 +150,10 @@ class Lobby:
     # ---- 开局 ----
 
     def can_start(self):
-        """全员准备、人数 2–4、Host 在场且尚未开局时才可开局。"""
+        """全员准备、人数达到下限、Host 在场且尚未开局时才可开局。"""
         if self.started or not self.host_connected:
             return False
-        if not MIN_PLAYERS <= self.player_count <= MAX_PLAYERS:
+        if not self.min_players <= self.player_count <= MAX_PLAYERS:
             return False
         return all(seat in self._ready for seat in self._seats)
 
@@ -159,8 +163,10 @@ class Lobby:
             raise LobbyError("对局已开始")
         if not self.host_connected:
             raise LobbyError("Host 不在房间")
-        if self.player_count < MIN_PLAYERS:
-            raise LobbyError(f"人数不足，至少需要 {MIN_PLAYERS} 名玩家")
+        if self.player_count < self.min_players:
+            raise LobbyError(
+                f"人数不足，至少需要 {self.min_players} 名玩家"
+            )
         if self.unready_seats:
             seats = "、".join(f"seat {seat}" for seat in self.unready_seats)
             raise LobbyError(f"还有玩家未准备：{seats}")
