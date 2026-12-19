@@ -13,6 +13,10 @@
 ``position`` 绑定），角色按 seat 顺序落在出生点上。没有图形环境时用
 ``--console`` 走控制台适配器（`run_single` / `run_online`），它复用同一套
 状态机、意图解析与地图，只是把渲染/输入换成文本。
+
+无参数启动先进入 pygame 主菜单（`game.menu`）：单机 / 创建房间 / 加入房间
+三个流程分别接到既有的 `run_ui(LocalController(...))`、`host_game` 与
+`run_online_ui`，命令行参数与菜单走的是同一套入口，不产生第二份对局逻辑。
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import sys
 import threading
 
 from game import board, config
+from game import menu as menu_module
 from game.character import PlayerCharacter
 from game.combat import CombatResolver
 from game.event import EventEngine
@@ -532,6 +537,74 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
         pygame.quit()
 
 
+# 主菜单页按 Esc / 关窗的内部标记：与「暂无动作」（None）区分开。
+_MENU_QUIT = object()
+
+
+def run_menu(*, pump=None, frames=None, fps=FPS):
+    """pygame 主菜单：三按钮 → MenuAction；关窗或主菜单页按 Esc 返回 None。
+
+    `pump` / `frames` 与 `run_ui` 同义，是可注入的测试端口。菜单只负责收集
+    开局参数，真正启动对局由 `launch_action` 接到既有入口。
+    """
+    pygame = _load_pygame()
+    pygame.display.init()
+    pygame.font.init()
+    pygame.display.set_caption(f"{config.GAME_NAME} v{config.VERSION}")
+    clock = pygame.time.Clock()
+    screen = pygame.display.set_mode((menu_module.WIDTH, menu_module.HEIGHT))
+    canvas = ui_render.PygameCanvas(screen)
+    menu = menu_module.MainMenu()
+    frame = 0
+
+    try:
+        while frames is None or frame < frames:
+            frame += 1
+            for event in _next_events(pygame, pump):
+                action = _handle_menu_event(pygame, menu, event)
+                if action is _MENU_QUIT:
+                    return None
+                if action is not None:
+                    return action
+            menu_module.render(canvas, menu)
+            pygame.display.flip()
+            clock.tick(fps)
+    finally:
+        pygame.quit()
+    return None
+
+
+def _handle_menu_event(pygame, menu, event):
+    """一条 pygame 事件 → MenuAction（开局）、_MENU_QUIT 或 None（继续）。"""
+    if event.type == pygame.QUIT:
+        return _MENU_QUIT
+    if event.type == pygame.KEYDOWN:
+        if event.key == pygame.K_ESCAPE and menu.screen == menu_module.SCREEN_MENU:
+            return _MENU_QUIT
+        return menu_module.handle_key(pygame.key.name(event.key), menu)
+    if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        return menu_module.handle_click(event.pos, menu)
+    return None
+
+
+def launch_action(action, chapter=DEFAULT_CHAPTER):
+    """把主菜单决定接到既有开局流程，与命令行共用同一套入口。"""
+    if action.kind == menu_module.ACTION_SINGLE:
+        chapter_map = board.load_map(chapter)
+        session = build_local_session(chapter, action.players, chapter_map=chapter_map)
+        run_ui(LocalController(session, chapter_map))
+        return 0
+    if action.kind == menu_module.ACTION_HOST:
+        joined = host_game(
+            action.port, chapter=chapter, player_count=action.players, console=False
+        )
+        return 0 if joined else 1
+    if action.kind == menu_module.ACTION_JOIN:
+        joined = run_online_ui((action.host, action.port), board.load_map(chapter))
+        return 0 if joined else 1
+    raise ValueError(f"未知开局方式：{action.kind}")
+
+
 def run_online_ui(
     address,
     chapter_map,
@@ -607,7 +680,7 @@ def _console_read():
 
 
 def main(argv=None) -> int:
-    """游戏入口：`--single` 本地对局，`--host` 开房，`--join` 加入房间。"""
+    """游戏入口：无参数进主菜单；`--single` 本地对局，`--host` 开房，`--join` 加入。"""
     parser = argparse.ArgumentParser(
         prog="game.main",
         description=f"{config.GAME_NAME}：本地单机或局域网联机对局",
@@ -642,9 +715,12 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     modes = [args.single, args.host, bool(args.join)]
-    if sum(modes) != 1:
-        if sum(modes) > 1:
-            print("只能选择 --single / --host / --join 之一")
+    if sum(modes) > 1:
+        print("只能选择 --single / --host / --join 之一")
+        parser.print_help()
+        return 1
+    if sum(modes) == 0 and args.console:
+        # 控制台模式没有主菜单可画：要求显式给出开局方式。
         parser.print_help()
         return 1
 
@@ -657,6 +733,12 @@ def main(argv=None) -> int:
             return 1
 
     try:
+        if sum(modes) == 0:
+            action = run_menu()
+            if action is None:
+                return 0
+            return launch_action(action, args.chapter)
+
         if args.single:
             chapter_map = board.load_map(args.chapter)
             session = build_local_session(

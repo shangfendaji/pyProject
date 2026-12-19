@@ -8,6 +8,7 @@ import pytest
 
 from game import board, config
 from game import main as main_module
+from game import menu as menu_module
 from game import session as session_module
 from game.character import PlayerCharacter
 from game.event import EventResult
@@ -228,8 +229,8 @@ def test_build_local_session_rejects_more_players_than_spawns():
         main_module.build_local_session("chapter1", 2, chapter_map=chapter_map)
 
 
-def test_main_without_single_flag_prints_usage(capsys):
-    assert main_module.main([]) == 1
+def test_main_console_without_mode_prints_usage(capsys):
+    assert main_module.main(["--console"]) == 1
 
     assert "--single" in capsys.readouterr().out
 
@@ -267,3 +268,100 @@ def test_main_reports_board_error_for_unknown_chapter(capsys):
     assert main_module.main(["--single", "--chapter", "chapter404"]) == 1
 
     assert "无法启动对局" in capsys.readouterr().out
+
+
+# ---- 主菜单入口接线（issue #41）----
+
+
+def menu_action(kind, **kwargs):
+    return menu_module.MenuAction(kind, **kwargs)
+
+
+def test_main_without_args_opens_menu_and_starts_single(monkeypatch):
+    launched = {}
+    monkeypatch.setattr(
+        main_module,
+        "run_menu",
+        lambda **kwargs: menu_action(menu_module.ACTION_SINGLE, players=1),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "run_ui",
+        lambda controller: launched.setdefault("controller", controller),
+    )
+
+    assert main_module.main([]) == 0
+
+    controller = launched["controller"]
+    assert isinstance(controller, main_module.LocalController)
+    assert len(controller.view["players"]) == 1
+    assert controller.view["phase"] == session_module.PHASE_EXPLORE
+
+
+def test_main_menu_host_flow_reuses_host_game(monkeypatch):
+    called = {}
+
+    def fake_host_game(port, **kwargs):
+        called["port"] = port
+        called.update(kwargs)
+        return True
+
+    monkeypatch.setattr(
+        main_module,
+        "run_menu",
+        lambda **kwargs: menu_action(
+            menu_module.ACTION_HOST, players=3, port=9100
+        ),
+    )
+    monkeypatch.setattr(main_module, "host_game", fake_host_game)
+
+    assert main_module.main([]) == 0
+
+    assert called["port"] == 9100
+    assert called["player_count"] == 3
+    assert called["console"] is False
+
+
+def test_main_menu_join_flow_reuses_online_ui(monkeypatch):
+    called = {}
+
+    def fake_run_online_ui(address, chapter_map, **kwargs):
+        called["address"] = address
+        called["chapter_map"] = chapter_map
+        return True
+
+    monkeypatch.setattr(
+        main_module,
+        "run_menu",
+        lambda **kwargs: menu_action(
+            menu_module.ACTION_JOIN, host="192.168.1.5", port=9000
+        ),
+    )
+    monkeypatch.setattr(main_module, "run_online_ui", fake_run_online_ui)
+
+    assert main_module.main([]) == 0
+
+    assert called["address"] == ("192.168.1.5", 9000)
+    assert called["chapter_map"].chapter_id == "chapter1"
+
+
+def test_main_menu_join_failure_returns_error_code(monkeypatch):
+    monkeypatch.setattr(
+        main_module,
+        "run_menu",
+        lambda **kwargs: menu_action(menu_module.ACTION_JOIN, host="127.0.0.1"),
+    )
+    monkeypatch.setattr(main_module, "run_online_ui", lambda *a, **kw: False)
+
+    assert main_module.main([]) == 1
+
+
+def test_main_menu_closed_without_choice_exits_cleanly(monkeypatch):
+    monkeypatch.setattr(main_module, "run_menu", lambda **kwargs: None)
+    monkeypatch.setattr(
+        main_module,
+        "run_ui",
+        lambda *args, **kwargs: pytest.fail("菜单直接关闭时不应启动对局"),
+    )
+
+    assert main_module.main([]) == 0

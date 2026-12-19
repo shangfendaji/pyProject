@@ -8,6 +8,7 @@ import pytest
 
 from game import board
 from game import main as main_module
+from game import menu as menu_module
 from game import session as session_module
 
 pygame = pytest.importorskip("pygame")
@@ -203,3 +204,78 @@ def test_run_online_ui_reports_connection_failure(capsys):
 
     assert joined is False
     assert "连接 Host 失败" in capsys.readouterr().out
+
+
+# ---- 主菜单（issue #41）----
+
+
+def click_event(rect):
+    x, y, w, h = rect
+    return pygame.event.Event(
+        pygame.MOUSEBUTTONDOWN, button=1, pos=(x + w // 2, y + h // 2)
+    )
+
+
+def key_event(key):
+    return pygame.event.Event(pygame.KEYDOWN, key=key)
+
+
+def test_run_menu_single_flow_returns_action():
+    pump = scripted_pump(
+        [
+            [click_event(menu_module.button_rects()[menu_module.SCREEN_SINGLE])],
+            [
+                click_event(menu_module.option_rect(0)),
+                click_event(menu_module.confirm_rect()),
+            ],
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(menu_module.ACTION_SINGLE, players=1)
+
+
+def test_run_menu_escape_on_main_screen_quits():
+    pump = scripted_pump([[key_event(pygame.K_ESCAPE)]])
+
+    assert main_module.run_menu(pump=pump, frames=10) is None
+
+
+def test_run_menu_escape_on_sub_screen_goes_back_to_menu():
+    pump = scripted_pump(
+        [
+            [click_event(menu_module.button_rects()[menu_module.SCREEN_CREATE])],
+            [key_event(pygame.K_ESCAPE)],
+            [click_event(menu_module.button_rects()[menu_module.SCREEN_SINGLE])],
+            [click_event(menu_module.confirm_rect())],
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(menu_module.ACTION_SINGLE, players=2)
+
+
+def test_run_menu_join_flow_uses_keyboard_input():
+    pump = scripted_pump(
+        [
+            [
+                click_event(menu_module.button_rects()[menu_module.SCREEN_JOIN]),
+                key_event(pygame.K_1),
+                key_event(pygame.K_RETURN),
+            ]
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(
+        menu_module.ACTION_JOIN, host="1", port=menu_module.DEFAULT_PORT
+    )
+
+
+def test_run_menu_returns_none_when_frames_run_out():
+    pump = scripted_pump([])
+
+    assert main_module.run_menu(pump=pump, frames=3) is None
