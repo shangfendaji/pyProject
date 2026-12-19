@@ -211,6 +211,28 @@ def test_disconnect_clears_seat_and_ready_state():
         server.stop()
 
 
+def test_room_full_rejection_is_delivered_reliably():
+    """满员拒绝要先读掉入房消息再关连接，否则客户端可能收到 RST 而看不到提示。"""
+    server = Server(make_session(2), port=0).start()
+    try:
+        first = connect(server)
+        second = connect(server)
+        welcome(first)
+        welcome(second)
+
+        for _ in range(5):
+            extra = connect(server)
+            reply = extra.recv_until(
+                lambda message: message.get("type") == "error"
+            )
+            assert reply is not None
+            assert "房间已满" in reply["message"]
+            extra.close()
+            assert server.client_count == 2
+    finally:
+        server.stop()
+
+
 def test_host_disconnect_ends_the_game_for_others():
     server = Server(make_session(), port=0).start()
     try:

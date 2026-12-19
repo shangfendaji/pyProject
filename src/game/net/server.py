@@ -155,18 +155,17 @@ class Server:
                 full = len(self._clients) >= self.max_clients
                 if not full:
                     self._clients.append(conn)
-            if full:
-                self._reject(conn, "房间已满，无法加入")
-                continue
 
+            # 满员也要先读掉客户端的入房消息再拒绝：直接 close 会让未读数据
+            # 触发 RST，客户端可能读不到「房间已满」而只看到断开。
             threading.Thread(
                 target=self._serve_client,
-                args=(conn,),
+                args=(conn, not full),
                 name="game-server-client",
                 daemon=True,
             ).start()
 
-    def _serve_client(self, conn):
+    def _serve_client(self, conn, admitted=True):
         """先等入房消息（hello / claim_host）确定 seat，再处理后续消息。"""
         buffer = b""
         joined = False
@@ -184,6 +183,9 @@ class Server:
                         self._send(conn, {"type": ERROR, "message": f"协议错误：{exc}"})
                         return
                     if not joined:
+                        if not admitted:
+                            self._reject(conn, "房间已满，无法加入")
+                            return
                         joined = self._handle_join(conn, message)
                         if not joined:
                             return
