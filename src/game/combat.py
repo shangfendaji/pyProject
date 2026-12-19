@@ -12,8 +12,10 @@ import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from game import config
 from game.dice import RandomSource, RollResult, max_roll, roll
 from game.enemy import choose_target, get_enemy_template
+from game.weapon import manhattan_distance
 
 if TYPE_CHECKING:
     from game.character import PlayerCharacter
@@ -25,6 +27,8 @@ __all__ = [
     "CombatError",
     "CombatResolver",
     "DamageRoll",
+    "in_range_and_sight",
+    "line_of_sight",
     "resolve_attack",
     "roll_attack",
     "roll_damage",
@@ -121,6 +125,60 @@ def resolve_attack(hit_bonus: int, damage_dice: str, strength: int,
     return AttackOutcome(attack=attack, damage=damage)
 
 
+def _bresenham_cells(start: tuple[int, int], goal: tuple[int, int]):
+    """按格心连线枚举 Bresenham 经过的格子（含两个端点）。
+
+    先把端点规范化，使 A→B 与 B→A 得到同一组格子，保证视线对称。
+    """
+    x0, y0 = int(start[0]), int(start[1])
+    x1, y1 = int(goal[0]), int(goal[1])
+    if (x1, y1) < (x0, y0):
+        x0, y0, x1, y1 = x1, y1, x0, y0
+    dx = abs(x1 - x0)
+    dy = -abs(y1 - y0)
+    step_x = 1 if x0 < x1 else -1
+    step_y = 1 if y0 < y1 else -1
+    error = dx + dy
+    while True:
+        yield (x0, y0)
+        if x0 == x1 and y0 == y1:
+            return
+        doubled = 2 * error
+        if doubled >= dy:
+            error += dy
+            x0 += step_x
+        if doubled <= dx:
+            error += dx
+            y0 += step_y
+
+
+def line_of_sight(
+    attacker_pos: tuple[int, int],
+    target_pos: tuple[int, int],
+    cells: dict[tuple[int, int], Any],
+) -> bool:
+    """格心连线上是否有阻挡地形；困难地形与角色不挡视线。"""
+    for position in _bresenham_cells(attacker_pos, target_pos):
+        cell = cells.get(position)
+        if cell is not None and cell.terrain == config.TERRAIN_BLOCKED:
+            return False
+    return True
+
+
+def in_range_and_sight(
+    attacker_pos: tuple[int, int],
+    target_pos: tuple[int, int],
+    weapon_range: int,
+    cells: dict[tuple[int, int], Any],
+) -> bool:
+    """先验曼哈顿射程；只有射程大于 1 的远程攻击才需要视线。"""
+    distance = manhattan_distance(attacker_pos, target_pos)
+    if weapon_range < 0 or distance > weapon_range:
+        return False
+    if weapon_range <= 1:
+        return True
+    return line_of_sight(attacker_pos, target_pos, cells)
+
 def _format_attack(attacker: str, defender: str, outcome: AttackOutcome) -> str:
     """把一次攻击结果写成中文日志（不暴露随机源内部状态）。"""
     attack = outcome.attack
@@ -161,10 +219,21 @@ class CombatResolver:
       - `revive`：玩家复活倒地玩家（恢复到最大 HP 的一半向上取整）。
 
     `rng` 默认是独立的 `random.Random()`，可注入固定种子或假随机源用于测试。
+    `cells` 可由 `GameSession` 通过 `bind_cells` 绑定；绑定后玩家攻击和敌人
+    攻击都受曼哈顿射程与远程视线约束。未绑定地图时保留纯结算兼容路径。
     """
 
-    def __init__(self, rng: RandomSource | None = None) -> None:
+    def __init__(
+        self,
+        rng: RandomSource | None = None,
+        cells: dict[tuple[int, int], Any] | None = None,
+    ) -> None:
         self.rng: RandomSource = rng if rng is not None else random.Random()
+        self.cells: dict[tuple[int, int], Any] | None = cells
+
+    def bind_cells(self, cells: dict[tuple[int, int], Any]) -> None:
+        """绑定当前对局地图，供射程、视线和目标筛选使用。"""
+        self.cells = cells
 
     def resolve(self, action: str, actor: Any, target: Any) -> dict[str, Any]:
         """按 action 分发结算。未知 action 抛出 CombatError。"""
@@ -183,6 +252,21 @@ class CombatResolver:
             raise CombatError(f"{player.name} 已倒地，不能攻击。")
         if enemy.down:
             raise CombatError(f"{enemy.name} 已倒地，不能成为攻击目标。")
+        if (
+            self.cells is not None
+            and getattr(enemy, "x", None) is not None
+            and getattr(enemy, "y", None) is not None
+        ):
+            if not in_range_and_sight(
+                (player.x, player.y),
+                (enemy.x, enemy.y),
+                player.weapon_range,
+                self.cells,
+            ):
+                raise CombatError(
+                    f"{player.name} 无法攻击 {enemy.name}：目标不在射程内或视线被阻挡"
+                    f"（射程 {player.weapon_range}）。"
+                )
         stats = get_enemy_template(enemy.name)
         outcome = resolve_attack(
             player.hit_bonus,
@@ -199,9 +283,18 @@ class CombatResolver:
         if enemy.down:
             raise CombatError(f"{enemy.name} 已倒地，不能行动。")
         stats = get_enemy_template(enemy.name)
-        target = choose_target(enemy, players)
+        if (
+            self.cells is not None
+            and getattr(enemy, "x", None) is not None
+            and getattr(enemy, "y", None) is not None
+        ):
+            target = choose_target(enemy, players, self.cells)
+            no_target_log = f"{enemy.name} 行动：没有射程内且视线通畅的存活玩家。"
+        else:
+            target = choose_target(enemy, players)
+            no_target_log = f"{enemy.name} 行动：没有可攻击的存活玩家。"
         if target is None:
-            return [f"{enemy.name} 行动：没有可攻击的存活玩家。"]
+            return [no_target_log]
         outcome = resolve_attack(
             int(stats["attack"]),
             stats["damage_dice"],
