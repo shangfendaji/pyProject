@@ -1,13 +1,16 @@
-"""角色贴图 smoke test。
+"""角色贴图 smoke test（一次性演示，不作为正式主循环的验证依据）。
 
-不碰 main.py 任何东西；只用公开 API：
+只调用公开 API，不改 main.py：
   - board.load_map
-  - session.GameSession (公开)
+  - main.build_local_session
   - character.PlayerCharacter (公开)
-  - ui.render.make_layout / render / PygameCanvas (公开)
+  - ui.render.layout_for_view / render / PygameCanvas (公开)
   - pygame.display / pygame.image / pygame.font
 
-Windows GBK 友好：不打印非 ASCII 字符。
+主循环是 `game.main.run_ui` 的简化副本（只画一帧静态快照），仅用于肉眼确认
+四职业贴图效果；正式游戏的画面请用 `python -m game.main` 验证。
+
+Windows GBK 友好：不打印非 ASCII 符号。
 
 用法：python scripts/run_game_with_roles.py
 """
