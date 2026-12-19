@@ -534,8 +534,28 @@ FONT_CANDIDATES = (
 )
 
 
+# 直接硬编码字体文件路径 —— pygame.font.match_font 在 Win32 上枚举注册表会崩。
+_FONT_FILES_WINDOWS = (
+    r"C:\Windows\Fonts\msyh.ttc",       # 微软雅黑（Regular）
+    r"C:\Windows\Fonts\msyhbd.ttc",     # 微软雅黑 Bold
+    r"C:\Windows\Fonts\simhei.ttf",    # 黑体
+    r"C:\Windows\Fonts\simsun.ttc",     # 宋体
+    r"C:\Windows\Fonts\simfang.ttf",    # 仿宋
+    r"C:\Windows\Fonts\simkai.ttf",     # 楷体
+    r"C:\Windows\Fonts\STKAITI.TTF",    # 华文楷体
+    r"C:\Windows\Fonts\STFANGSO.TTF",   # 华文仿宋
+)
+_FONT_FILES_OTHER = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",   # Linux
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/System/Library/Fonts/PingFang.ttc",                       # macOS
+)
+
+
 def load_font(pygame, size):
-    """按候选列表找第一个可用的中文字体；找不到才退回 pygame 默认字体。"""
+    """先试 match_font（测试可 mock），崩了或返回 None 再走硬编码路径（Win32 fallback）。"""
+    import os
+    # 第一优先：match_font（被测试 mock 控制；真实 Win32 可能崩，捕获后继续）
     for name in FONT_CANDIDATES:
         try:
             path = pygame.font.match_font(name)
@@ -543,6 +563,14 @@ def load_font(pygame, size):
             path = None
         if path:
             return pygame.font.Font(path, size)
+    # 第二优先：硬编码字体文件路径（Win32 上 match_font 枚举注册表崩，这里兜底）
+    candidates = _FONT_FILES_WINDOWS if os.name == "nt" else _FONT_FILES_OTHER
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                return pygame.font.Font(path, size)
+            except Exception:
+                continue
     return pygame.font.Font(None, size)
 
 

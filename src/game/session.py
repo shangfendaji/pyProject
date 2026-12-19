@@ -208,8 +208,9 @@ class GameSession:
         if placed:
             self.phase = PHASE_COMBAT
             self.active_side = SIDE_PLAYERS
-            # 战斗阶段不移动，清掉探索阶段残留的移动力快照。
+            # 清空探索阶段残留的移动力快照，然后给当前触发者 fresh 移动力。
             self.move_points.clear()
+            self._start_turn()
         return spawn_log
 
     def _parse_spawn_entry(self, entry):
@@ -376,6 +377,7 @@ class GameSession:
             index = seats.index(self.current_seat)
             if index + 1 < len(seats):
                 self.current_seat = seats[index + 1]
+                self._start_turn()
                 return True
         self.current_seat = None
         return False
@@ -384,6 +386,7 @@ class GameSession:
         seats = sorted(player.seat for player in self.players if not player.down)
         self.current_seat = seats[0] if seats else None
         self.active_side = SIDE_PLAYERS
+        self._start_turn()
 
     def _run_enemy_round(self, log):
         """敌人侧行动：重置移动力 → 按需走 BFS 最短路径 → 每个存活敌人一次结算。"""
