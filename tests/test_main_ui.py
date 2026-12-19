@@ -1,0 +1,205 @@
+"""pygame 主循环与控制器测试（issue #11：接入真实 board / ui）。
+
+SDL 用 dummy 驱动、事件用脚本化列表注入，因此无需真实显示器；地图与状态机
+都是真实模块，验证「键鼠 → 意图 → 同一个 GameSession」这条链路。
+"""
+
+import pytest
+
+from game import board
+from game import main as main_module
+from game import session as session_module
+
+pygame = pytest.importorskip("pygame")
+
+
+@pytest.fixture(autouse=True)
+def dummy_video(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+
+
+def scripted_pump(batches):
+    """按顺序吐出脚本化事件批次，之后一直返回空批次。"""
+    iterator = iter(batches)
+    return lambda: next(iterator, [])
+
+
+def test_run_ui_moves_current_player_with_keyboard():
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    controller = main_module.LocalController(session, chapter_map)
+    pump = scripted_pump(
+        [
+            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)],
+            [pygame.event.Event(pygame.QUIT)],
+        ]
+    )
+
+    main_module.run_ui(controller, pump=pump, frames=10)
+
+    player = session.players[0]
+    assert (player.x, player.y) == (1, 0)
+    assert controller.view["players"][0]["pos"] == [1, 0]
+
+
+def test_run_ui_shows_illegal_action_notice_and_keeps_running():
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    controller = main_module.LocalController(session, chapter_map)
+    pump = scripted_pump(
+        [
+            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e)],
+            [pygame.event.Event(pygame.QUIT)],
+        ]
+    )
+
+    main_module.run_ui(controller, pump=pump, frames=10)
+
+    assert controller.notice.startswith("非法操作")
+    assert session.phase == session_module.PHASE_EXPLORE
+
+
+def test_run_ui_click_ends_turn():
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 2, chapter_map=chapter_map)
+    controller = main_module.LocalController(session, chapter_map)
+    layout = main_module.ui_render.layout_for_view(chapter_map, controller.view)
+    button_x = layout.end_turn_rect[0] + 4
+    button_y = layout.end_turn_rect[1] + 4
+    pump = scripted_pump(
+        [
+            [
+                pygame.event.Event(
+                    pygame.MOUSEBUTTONDOWN, button=1, pos=(button_x, button_y)
+                )
+            ],
+            [pygame.event.Event(pygame.QUIT)],
+        ]
+    )
+
+    main_module.run_ui(controller, pump=pump, frames=10)
+
+    assert session.current_seat == 2
+
+
+def test_remote_controller_uses_broadcast_and_reloads_map(monkeypatch):
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    view = session.snapshot()
+    controller = main_module.RemoteController(chapter_map)
+
+    assert controller.view is None
+    controller.on_broadcast(view)
+    assert controller.view["phase"] == session_module.PHASE_EXPLORE
+    assert controller.notice == ""
+
+    controller.on_broadcast({"type": "error", "message": "房间已满"})
+    assert controller.notice == "Host 提示：房间已满"
+
+    reloaded = board.load_map("chapter1")
+    monkeypatch.setattr(main_module.board, "load_map", lambda chapter: reloaded)
+    controller.on_broadcast(dict(view, chapter="chapter9"))
+    assert controller.chapter_map is reloaded
+
+
+def test_remote_controller_reports_bad_chapter_map(monkeypatch):
+    controller = main_module.RemoteController(board.load_map("chapter1"))
+    view = {
+        "phase": session_module.PHASE_EXPLORE,
+        "players": [],
+        "enemies": [],
+        "log": [],
+        "chapter": "chapter404",
+    }
+
+    def boom(chapter):
+        raise board.BoardError(f"地图文件不存在：{chapter}")
+
+    monkeypatch.setattr(main_module.board, "load_map", boom)
+
+    controller.on_broadcast(view)
+
+    assert controller.view is None
+    assert controller.notice.startswith("无法加载地图")
+
+
+def test_run_ui_stops_sending_input_after_disconnect():
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    created = {}
+
+    class FakeClient:
+        def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
+            self.sent = []
+            created["client"] = self
+
+        def connect(self):
+            pass
+
+        def send_intent(self, intent):
+            self.sent.append(intent)
+
+        def close(self):
+            pass
+
+    controller = main_module.RemoteController(chapter_map)
+    controller.connect(("127.0.0.1", 1), client_factory=FakeClient)
+    controller.on_broadcast(session.snapshot())
+    controller.on_disconnect("连接被重置")
+    pump = scripted_pump([[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)]])
+
+    main_module.run_ui(controller, pump=pump, frames=2)
+
+    assert controller.finished is True
+    assert "连接断开" in controller.notice
+    assert created["client"].sent == []
+
+
+def test_run_online_ui_connects_with_injected_client(capsys):
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    view = session.snapshot()
+    created = {}
+
+    class FakeClient:
+        def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
+            self.on_broadcast = on_broadcast
+            self.sent = []
+            self.closed = False
+            created["client"] = self
+
+        def connect(self):
+            self.on_broadcast(view)
+
+        def send_intent(self, intent):
+            self.sent.append(intent)
+
+        def close(self):
+            self.closed = True
+
+    joined = main_module.run_online_ui(
+        ("127.0.0.1", 1),
+        chapter_map,
+        pump=scripted_pump([[pygame.event.Event(pygame.QUIT)]]),
+        frames=5,
+        client_factory=FakeClient,
+    )
+
+    assert joined is True
+    assert created["client"].closed is True
+
+
+def test_run_online_ui_reports_connection_failure(capsys):
+    class FailingClient:
+        def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
+            pass
+
+        def connect(self):
+            raise OSError("拒绝连接")
+
+    joined = main_module.run_online_ui(
+        ("127.0.0.1", 1), board.load_map("chapter1"), client_factory=FailingClient
+    )
+
+    assert joined is False
+    assert "连接 Host 失败" in capsys.readouterr().out

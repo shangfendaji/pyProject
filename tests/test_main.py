@@ -6,6 +6,7 @@
 
 import pytest
 
+from game import board, config
 from game import main as main_module
 from game import session as session_module
 from game.character import PlayerCharacter
@@ -199,30 +200,32 @@ def test_build_players_uses_seat_order_roles():
         main_module.build_players(5)
 
 
-def test_build_placeholder_cells_binds_events_to_their_positions():
-    cells = main_module.build_placeholder_cells(
-        {
-            "E_001": {"position": [2, 1]},
-            "E_002": {"position": [0, 2]},
-            "E_003": {"title": "无位置事件"},
-        }
-    )
-
-    assert len(cells) == 9
-    assert cells[(2, 1)].event_id == "E_001"
-    assert cells[(0, 2)].event_id == "E_002"
-    assert cells[(0, 0)].event_id is None
-    assert cells[(0, 0)].terrain == "可通行"
-
-
-def test_build_local_session_wires_chapter_data():
+def test_build_local_session_uses_real_map_and_spawns():
     session = main_module.build_local_session("chapter1", 2)
+    chapter_map = board.load_map("chapter1")
 
     assert session.chapter_id == "chapter1"
     assert [player.seat for player in session.players] == [1, 2]
-    assert session.event_engine is not None
-    assert session.resolver is not None
+    assert session.cells.keys() == chapter_map.cells.keys()
     assert session.cells[(8, 6)].event_id == "E_003"
+    # 真实地图包含阻挡与困难地形，不再全是可通行格。
+    assert any(
+        cell.terrain == config.TERRAIN_BLOCKED for cell in session.cells.values()
+    )
+    assert any(
+        cell.terrain == config.TERRAIN_DIFFICULT for cell in session.cells.values()
+    )
+    assert [
+        (player.x, player.y) for player in session.players
+    ] == chapter_map.spawn_points[:2]
+
+
+def test_build_local_session_rejects_more_players_than_spawns():
+    chapter_map = board.load_map("chapter1")
+    chapter_map.spawn_points = chapter_map.spawn_points[:1]
+
+    with pytest.raises(ValueError):
+        main_module.build_local_session("chapter1", 2, chapter_map=chapter_map)
 
 
 def test_main_without_single_flag_prints_usage(capsys):
@@ -231,14 +234,36 @@ def test_main_without_single_flag_prints_usage(capsys):
     assert "--single" in capsys.readouterr().out
 
 
-def test_main_single_starts_a_local_game(capsys, monkeypatch):
+def test_main_single_console_starts_a_local_game(capsys, monkeypatch):
     def eof(prompt):
         raise EOFError
 
     monkeypatch.setattr("builtins.input", eof)
 
-    assert main_module.main(["--single", "--players", "1"]) == 0
+    assert main_module.main(["--single", "--console", "--players", "1"]) == 0
 
     output = capsys.readouterr().out
     assert "单机模式" in output
     assert session_module.PHASE_EXPLORE in output
+
+
+def test_main_single_launches_ui_by_default(monkeypatch):
+    launched = {}
+
+    def fake_run_ui(controller):
+        launched["controller"] = controller
+
+    monkeypatch.setattr(main_module, "run_ui", fake_run_ui)
+
+    assert main_module.main(["--single", "--players", "1"]) == 0
+
+    controller = launched["controller"]
+    assert isinstance(controller, main_module.LocalController)
+    assert controller.view["phase"] == session_module.PHASE_EXPLORE
+    assert controller.chapter_map.chapter_id == "chapter1"
+
+
+def test_main_reports_board_error_for_unknown_chapter(capsys):
+    assert main_module.main(["--single", "--chapter", "chapter404"]) == 1
+
+    assert "无法启动对局" in capsys.readouterr().out

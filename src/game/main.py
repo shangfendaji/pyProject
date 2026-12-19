@@ -1,20 +1,18 @@
-"""入口：本地单机对局与联机对局。
+"""入口：pygame 主循环（单机 / 联机）与控制台回退。
 
-单机模式用状态机直驱：输入把玩家操作翻译成意图，渲染把状态机广播的快照
-画出来，跑的是与 `net/server.py` 完全相同的 `game.session.GameSession`，
+单机模式用状态机直驱：`game.ui.render` 把状态机广播的快照画成画面，
+`game.ui.input` 把键鼠操作翻译成玩家意图，再交给本地
+`game.session.GameSession` 结算——与 `net/server.py` 跑的是同一份状态机，
 没有第二份对局逻辑。
 
 联机模式由 Host 开房（`--host`）并运行权威服务器，其他玩家用 `--join`
 加入；Host 自己也以客户端身份连进房间，和远程客户端走同一条
 「发意图 → Host 结算 → 收广播」的路径，同样没有逻辑分叉。
 
-`run_single` / `run_online` 的 `read` / `write` 是可注入的 IO 端口，默认用
-控制台文本适配器；地图用事件数据里的 `position` 生成临时全通行地图。
-战斗结算已接入 `game.combat.CombatResolver`；ui 与 board 尚未接入时，
-#11 集成真实模块只替换这些适配器，主循环不动。
-
-控制台当前不提供 heal / revive 指令（`HELP_TEXT` 与 `parse_intent` 均无）；
-对应的 `GameSession` / `CombatResolver` 分支已实现，入口留待 #11 的 UI。
+地图来自 `game.board.load_map`（`data/maps/<章节>.json`，调查点由事件数据的
+``position`` 绑定），角色按 seat 顺序落在出生点上。没有图形环境时用
+``--console`` 走控制台适配器（`run_single` / `run_online`），它复用同一套
+状态机、意图解析与地图，只是把渲染/输入换成文本。
 """
 
 from __future__ import annotations
@@ -24,7 +22,7 @@ import random
 import sys
 import threading
 
-from game import config
+from game import board, config
 from game.character import PlayerCharacter
 from game.combat import CombatResolver
 from game.event import EventEngine
@@ -33,13 +31,17 @@ from game.net.server import ERROR, Server
 from game.session import (
     PHASE_COMBAT,
     PHASE_OVER,
-    Cell,
     GameSession,
     SessionError,
 )
+from game.ui import input as ui_input
+from game.ui import render as ui_render
 
 DEFAULT_CHAPTER = "chapter1"
 DEFAULT_PORT = 8765
+
+# 图形界面的帧率与窗口标题。
+FPS = 30
 
 # 开房时监听全部网卡，局域网内其他机器才能加入。
 HOST_BIND = "0.0.0.0"
@@ -52,7 +54,7 @@ QUIT = "quit"
 
 HELP_TEXT = (
     "指令：move <x> <y>（走到相邻格）、investigate（调查当前格）、"
-    "attack <敌人序号>、end（结束回合）、quit（退出）"
+    "attack <敌人序号>、heal/revive <seat>、end（结束回合）、quit（退出）"
 )
 
 
@@ -66,40 +68,36 @@ def build_players(count=2):
     ]
 
 
-def build_placeholder_cells(events):
-    """board 接入前的临时地图：全图可通行，调查点按事件数据里的 position 摆放。"""
-    positions = [
-        (int(definition["position"][0]), int(definition["position"][1]))
-        for definition in events.values()
-        if "position" in definition
-    ]
-    if not positions:
-        return {}
-    width = max(x for x, _ in positions) + 1
-    height = max(y for _, y in positions) + 1
-    cells = {(x, y): Cell() for x in range(width) for y in range(height)}
-    for event_id, definition in events.items():
-        if "position" not in definition:
-            continue
-        position = (int(definition["position"][0]), int(definition["position"][1]))
-        cells[position] = Cell(event_id=event_id)
-    return cells
-
-
 def build_local_session(
-    chapter=DEFAULT_CHAPTER, player_count=2, *, rng=None, cells=None
+    chapter=DEFAULT_CHAPTER, player_count=2, *, rng=None, chapter_map=None
 ):
-    """装配一局本地对局：事件引擎读 data/events，地图暂时使用占位适配器。"""
+    """装配一局本地对局：真实地图 + 事件引擎 + 战斗结算。
+
+    角色按 seat 顺序落在 `chapter_map.spawn_points` 上；地图传入时复用，
+    否则按章节加载 `data/maps/<章节>.json`。
+    """
     rng = rng or random.Random()
-    engine = EventEngine(chapter, rng=rng)
+    chapter_map = chapter_map if chapter_map is not None else board.load_map(chapter)
+    players = build_players(player_count)
+    if len(players) > len(chapter_map.spawn_points):
+        raise ValueError(
+            f"出生点不足：{chapter} 只有 {len(chapter_map.spawn_points)} 个出生点，"
+            f"无法容纳 {len(players)} 名玩家"
+        )
+    for player, (x, y) in zip(players, chapter_map.spawn_points):
+        player.x, player.y = x, y
+
     return GameSession(
         chapter_id=chapter,
-        cells=build_placeholder_cells(engine.events) if cells is None else cells,
-        players=build_players(player_count),
-        event_engine=engine,
+        cells=chapter_map.cells,
+        players=players,
+        event_engine=EventEngine(chapter, rng=rng),
         resolver=CombatResolver(rng),
         rng=rng,
     )
+
+
+# ---- 文本适配器（控制台回退）----
 
 
 def parse_intent(command):
@@ -124,6 +122,12 @@ def parse_intent(command):
         except ValueError:
             return None
         return {"type": "action", "action": "attack", "target": target}
+    if head in ("heal", "revive") and len(args) == 1:
+        try:
+            target = int(args[0])
+        except ValueError:
+            return None
+        return {"type": "action", "action": head, "target": target}
     if head == "end":
         return {"type": "end_turn"}
     return None
@@ -138,7 +142,7 @@ def parse_address(text, default_port=DEFAULT_PORT):
 
 
 def render_view(view, write):
-    """把状态机广播快照渲染成文本（ui 模块接入前的默认渲染器）。"""
+    """把状态机广播快照渲染成文本。"""
     write(f"—— {view['phase']} ——")
     if view["phase"] == PHASE_COMBAT:
         for enemy in view["enemies"]:
@@ -158,8 +162,8 @@ def render_view(view, write):
 
 
 def run_single(session, *, read, write):
-    """单机主循环：渲染快照 → 读取意图 → 驱动状态机，直到对局结束或输入结束。"""
-    write(f"{config.GAME_NAME} v{config.VERSION} 单机模式")
+    """单机控制台主循环：渲染快照 → 读取意图 → 驱动状态机。"""
+    write(f"{config.GAME_NAME} v{config.VERSION} 单机模式（控制台）")
     write(HELP_TEXT)
     render_view(session.snapshot(), write)
 
@@ -188,7 +192,7 @@ def run_single(session, *, read, write):
 
 
 def run_online(address, *, read, write):
-    """联机主循环：控制台指令发给 Host 结算，Host 广播由接收线程渲染。
+    """联机控制台主循环：指令发给 Host 结算，Host 广播由接收线程渲染。
 
     与单机共用 `parse_intent` / `render_view` / `HELP_TEXT`，只是会话从本地
     状态机换成「发意图 + 收广播」。合法性与阶段约束全由 Host 的状态机判定，
@@ -255,25 +259,255 @@ def run_online(address, *, read, write):
     return True
 
 
+# ---- pygame 主循环 ----
+
+
+class LocalController:
+    """单机控制器：意图直接交给本地状态机，快照本地更新。"""
+
+    def __init__(self, session, chapter_map):
+        self.session = session
+        self.chapter_map = chapter_map
+        self.view = session.snapshot()
+        self.notice = ""
+
+    def dispatch(self, intent):
+        if intent is None:
+            return
+        self.notice = ""
+        try:
+            self.view = self.session.step(intent)
+        except SessionError as exc:
+            self.notice = f"非法操作：{exc}"
+
+    def poll(self):
+        """单机没有外部事件源。"""
+
+    def close(self):
+        """单机没有需要关闭的连接。"""
+
+
+class RemoteController:
+    """联机控制器：意图发给 Host，广播由接收线程写回快照（加锁）。
+
+    广播里带 ``chapter`` 时按章节在本地重新加载地图（客户端不结算，
+    只用它画棋盘）。``view`` 为 None 表示还没收到 Host 的快照。
+    断线后 ``finished`` 置真：本局结束、不再接受输入，只保留提示并等待关窗。
+    """
+
+    def __init__(self, chapter_map, client=None):
+        self.chapter_map = chapter_map
+        self.client = client
+        self.view = None
+        self.notice = "已加入房间，等待 Host 快照…"
+        self.finished = False
+        self._lock = threading.Lock()
+
+    def connect(self, address, *, client_factory=Client):
+        """建立连接并挂上广播/断线回调；失败抛 OSError（由入口提示）。"""
+        self.client = client_factory(
+            address[0],
+            address[1],
+            on_broadcast=self.on_broadcast,
+            on_disconnect=self.on_disconnect,
+        )
+        self.client.connect()
+        return self
+
+    def dispatch(self, intent):
+        if intent is None or self.client is None:
+            return
+        try:
+            self.client.send_intent(intent)
+        except ClientError as exc:
+            with self._lock:
+                self.notice = f"发送失败：{exc}"
+
+    def poll(self):
+        """广播由 on_broadcast / on_disconnect 回调写入，无需轮询。"""
+
+    def on_broadcast(self, message):
+        if message.get("type") == ERROR:
+            with self._lock:
+                self.notice = f"Host 提示：{message.get('message', '')}"
+            return
+        chapter_map = self.chapter_map
+        chapter = message.get("chapter")
+        if chapter and chapter != chapter_map.chapter_id:
+            try:
+                chapter_map = board.load_map(chapter)
+            except board.BoardError as exc:
+                # 接收线程不能因为坏地图数据而中断，提示后继续用旧地图渲染。
+                with self._lock:
+                    self.notice = f"无法加载地图：{exc}"
+                return
+        with self._lock:
+            self.chapter_map = chapter_map
+            self.view = message
+            self.notice = ""
+
+    def on_disconnect(self, reason):
+        with self._lock:
+            self.notice = f"连接断开：{reason}（本局结束，可关闭窗口）"
+            self.finished = True
+
+    def close(self):
+        if self.client is not None:
+            self.client.close()
+
+
+def _load_pygame():
+    """延迟 import pygame：没有图形环境时给出可操作的提示。"""
+    try:
+        import pygame
+    except ImportError as exc:
+        raise RuntimeError(
+            "未安装 pygame，无法启动图形界面；可改用 --console 控制台模式"
+        ) from exc
+    return pygame
+
+
+def _open_window(pygame, layout):
+    screen = pygame.display.set_mode((layout.width, layout.height))
+    return screen, ui_render.PygameCanvas(screen)
+
+
+def _next_events(pygame, pump):
+    return pump() if pump is not None else pygame.event.get()
+
+
+def _handle_event(pygame, controller, chapter_map, layout, event):
+    """把一条 pygame 事件转成意图并交给控制器；返回是否继续主循环。"""
+    if event.type == pygame.QUIT:
+        return False
+    if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+        return False
+    if getattr(controller, "finished", False):
+        # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。
+        return True
+    if event.type == pygame.KEYDOWN:
+        controller.dispatch(
+            ui_input.handle_key(
+                pygame.key.name(event.key),
+                controller.view,
+                chapter_map,
+                layout=layout,
+            )
+        )
+    elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        controller.dispatch(
+            ui_input.handle_click(event.pos, controller.view, chapter_map, layout=layout)
+        )
+    return True
+
+
+def run_ui(controller, *, pump=None, frames=None, fps=FPS):
+    """pygame 主循环：画快照 → 键鼠转意图 → 交给 controller。
+
+    `pump` 返回一批 pygame 事件（默认 `pygame.event.get`），`frames` 限制帧数
+    （默认一直跑到窗口关闭）；二者是可注入的测试端口，便于无显示器验证主循环。
+    """
+    pygame = _load_pygame()
+    pygame.display.init()
+    pygame.font.init()
+    pygame.display.set_caption(f"{config.GAME_NAME} v{config.VERSION}")
+    clock = pygame.time.Clock()
+    screen = canvas = layout = None
+    frame = 0
+    running = True
+
+    try:
+        while running and (frames is None or frame < frames):
+            frame += 1
+            controller.poll()
+            view = controller.view
+            chapter_map = controller.chapter_map
+
+            if view is None:
+                layout = layout if layout is not None else ui_render.make_layout(chapter_map)
+                if screen is None:
+                    screen, canvas = _open_window(pygame, layout)
+                for event in _next_events(pygame, pump):
+                    if event.type == pygame.QUIT or (
+                        event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+                    ):
+                        running = False
+                ui_render.render_notice(
+                    canvas, controller.notice, title=config.GAME_NAME
+                )
+                pygame.display.flip()
+                clock.tick(fps)
+                continue
+
+            layout = ui_render.layout_for_view(chapter_map, view)
+            if screen is None or screen.get_size() != (layout.width, layout.height):
+                screen, canvas = _open_window(pygame, layout)
+
+            for event in _next_events(pygame, pump):
+                if not _handle_event(pygame, controller, chapter_map, layout, event):
+                    running = False
+                    break
+            if not running:
+                break
+
+            # 事件可能触发了敌人出场或换人，用最新快照渲染。
+            view = controller.view
+            ui_render.render(canvas, view, controller.chapter_map, layout=layout)
+            if controller.notice:
+                canvas.text(
+                    layout.map_x,
+                    layout.height - 22,
+                    controller.notice,
+                    ui_render.DANGER,
+                    size=14,
+                )
+            pygame.display.flip()
+            clock.tick(fps)
+    finally:
+        pygame.quit()
+
+
+def run_online_ui(address, chapter_map, *, pump=None, frames=None, client_factory=Client):
+    """联机图形界面：连 Host、收发意图与广播；返回是否成功加入过房间。"""
+    controller = RemoteController(chapter_map)
+    try:
+        controller.connect(address, client_factory=client_factory)
+    except OSError as exc:
+        print(f"连接 Host 失败：{exc}")
+        return False
+    try:
+        run_ui(controller, pump=pump, frames=frames)
+    finally:
+        controller.close()
+    return True
+
+
 def host_game(
     port=DEFAULT_PORT,
     *,
     chapter=DEFAULT_CHAPTER,
     player_count=2,
-    read,
-    write,
+    read=None,
+    write=None,
+    console=True,
 ):
     """开房：本机运行权威服务器，再以客户端身份加入自己的房间。"""
-    session = build_local_session(chapter, player_count)
+    chapter_map = board.load_map(chapter)
+    session = build_local_session(chapter, player_count, chapter_map=chapter_map)
     try:
         server = Server(session, host=HOST_BIND, port=port).start()
     except OSError as exc:
-        write(f"无法在端口 {port} 开房：{exc}")
+        (write or print)(f"无法在端口 {port} 开房：{exc}")
         return False
     try:
-        write(f"房间已开启，端口 {server.port}")
-        write(f"其他玩家用 --join <本机 IP>:{server.port} 加入")
-        return run_online((LOCAL_HOST, server.port), read=read, write=write)
+        (write or print)(f"房间已开启，端口 {server.port}")
+        (write or print)(
+            f"其他玩家用 --join <本机 IP>:{server.port} 加入"
+        )
+        address = (LOCAL_HOST, server.port)
+        if console:
+            return run_online(address, read=read or _console_read, write=write or print)
+        return run_online_ui(address, chapter_map)
     finally:
         server.stop()
 
@@ -314,6 +548,11 @@ def main(argv=None) -> int:
         choices=range(1, len(ROLE_ORDER) + 1),
         help="开局角色数量（1–4，默认 2）",
     )
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="用控制台文本模式（无图形环境）",
+    )
     args = parser.parse_args(argv)
 
     modes = [args.single, args.host, bool(args.join)]
@@ -323,27 +562,48 @@ def main(argv=None) -> int:
         parser.print_help()
         return 1
 
-    if args.single:
-        session = build_local_session(args.chapter, args.players)
-        run_single(session, read=_console_read, write=print)
-        return 0
-
-    if args.host:
-        joined = host_game(
-            args.port,
-            chapter=args.chapter,
-            player_count=args.players,
-            read=_console_read,
-            write=print,
-        )
-        return 0 if joined else 1
+    address = None
+    if args.join:
+        try:
+            address = parse_address(args.join, args.port)
+        except ValueError:
+            print(f"无法解析加入地址：{args.join}（示例：192.168.1.5:8765）")
+            return 1
 
     try:
-        address = parse_address(args.join, args.port)
-    except ValueError:
-        print(f"无法解析加入地址：{args.join}（示例：192.168.1.5:8765）")
+        if args.single:
+            chapter_map = board.load_map(args.chapter)
+            session = build_local_session(
+                args.chapter, args.players, chapter_map=chapter_map
+            )
+            if args.console:
+                run_single(session, read=_console_read, write=print)
+            else:
+                run_ui(LocalController(session, chapter_map))
+            return 0
+
+        if args.host:
+            joined = host_game(
+                args.port,
+                chapter=args.chapter,
+                player_count=args.players,
+                read=_console_read if args.console else None,
+                write=print if args.console else None,
+                console=args.console,
+            )
+            return 0 if joined else 1
+
+        if args.console:
+            joined = run_online(address, read=_console_read, write=print)
+        else:
+            joined = run_online_ui(address, board.load_map(args.chapter))
+        return 0 if joined else 1
+    except ValueError as exc:
+        print(f"无法启动对局：{exc}")
         return 1
-    return 0 if run_online(address, read=_console_read, write=print) else 1
+    except RuntimeError as exc:
+        print(f"无法启动对局：{exc}")
+        return 1
 
 
 if __name__ == "__main__":
