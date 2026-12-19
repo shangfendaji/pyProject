@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from game import config
 from game.board import Cell
+from game.combat import CombatError
 from game.enemy import choose_target, pathfind
 
 PHASE_EXPLORE = "探索阶段"
@@ -166,8 +167,9 @@ class GameSession:
     def _enter_combat(self, enemy_names, origin=None):
         """按 spawn_request 摆放敌人；成功至少生成一个才进入战斗阶段。
 
-        每个生成项可以是敌人名字符串，或 Boss 的 `{"name": ..., "position": [x, y]}`。
-        普通敌人仍只用字符串，带 position 会被拒绝。固定位置越界或落在阻挡地形
+        每个生成项可以是敌人名字符串、仅含 name 的等价对象，或 Boss 的
+        `{"name": ..., "position": [x, y]}`（position 可省略）。只有 Boss 可以提供
+        position；普通敌人对象带 position 会被拒绝。固定位置越界或落在阻挡地形
         抛 SessionError；固定位置已被占据时回退到螺旋空位并记日志。
         返回摆放过程的日志（不进入战斗阶段时不改阶段与当前玩家）。
         """
@@ -226,7 +228,9 @@ class GameSession:
         if template is None:
             raise SessionError(f"未知敌人：{name}")
         if isinstance(entry, dict) and not template.get("boss", False):
-            raise SessionError(f"普通敌人只能使用字符串出场：{name}")
+            # 事件层允许普通敌人用 {"name": ...} 等价写法；只有指定坐标才非法。
+            if "position" in entry:
+                raise SessionError(f"只有 Boss 可以指定出场坐标：{name}")
         return name, requested, template
 
     def _validate_boss_position(self, name, requested, template):
@@ -344,7 +348,12 @@ class GameSession:
         if self.resolver is None:
             raise SessionError("战斗结算未接入")
         enemy = self._enemy_by_index(target_index)
-        detail = self.resolver.resolve("attack", player, enemy)
+        try:
+            detail = self.resolver.resolve("attack", player, enemy)
+        except CombatError as exc:
+            # 射程/视线是玩家的一种非法操作，应走状态机的统一错误通道；
+            # 保持 resolver 的直接调用契约，不把内部异常泄漏给界面/网络调用方。
+            raise SessionError(str(exc)) from exc
         log = [f"{player.name} 攻击了 {enemy.name}"]
         if isinstance(detail, dict) and detail.get("log"):
             log.extend(detail["log"])
