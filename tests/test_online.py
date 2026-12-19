@@ -97,12 +97,21 @@ def test_two_clients_receive_the_same_broadcast():
         second = start_console_client(address)
         assert wait_until(lambda: server.client_count == 2)
 
-        # 两个客户端都先收到 Host 补发的当前对局快照。
+        # 两个客户端都先收到 Host 补发的当前对局快照与自己的 seat。
         assert wait_until(
             lambda: rendered_lines(first[2]) and rendered_lines(second[2])
         )
+        assert wait_until(
+            lambda: any("你的座位：seat 1" in line for line in first[2] + second[2])
+        )
+        # 只有 seat 1 的连接能行动，发结束回合的必须是那一个。
+        seat_one = (
+            first
+            if any("你的座位：seat 1" in line for line in first[2])
+            else second
+        )
 
-        first[1].put("end")
+        seat_one[1].put("end")
 
         def both_saw_the_broadcast():
             marker = "玩家1 结束回合"

@@ -1,0 +1,311 @@
+"""主菜单状态机（纯模型，不依赖 pygame / socket）。
+
+无参数启动时先进入主菜单：标题 + 三个按钮（单机对局 / 创建房间 / 加入房间）。
+每个流程有自己的参数页——单机选 1–4 人、创建房间选 2–4 人与端口（默认
+8765，可留空）、加入房间填 ``ip[:port]``。渲染与输入都以最小画布 / 字符串
+按键为端口，可在无显示器环境下测试；pygame 适配在入口接线（#41）里做。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from game import config
+
+DEFAULT_PORT = 8765
+
+# 窗口尺寸与布局常量（渲染与点击命中共用）。
+WIDTH = 720
+HEIGHT = 520
+MARGIN = 40
+BUTTON_W = 360
+BUTTON_H = 48
+BUTTON_X = (WIDTH - BUTTON_W) // 2
+MENU_TOP = 180
+MENU_GAP = 64
+OPTION_TOP = 170
+OPTION_GAP = 56
+CONFIRM_Y = 430
+CONFIRM_W = 160
+CONFIRM_H = 44
+
+BACKGROUND = (245, 240, 225)
+TEXT_COLOR = (30, 30, 30)
+MUTED = (110, 110, 110)
+ACCENT = (17, 85, 204)
+SELECTED = (205, 225, 250)
+BUTTON_COLOR = (200, 200, 190)
+DANGER = (170, 40, 40)
+
+SCREEN_MENU = "menu"
+SCREEN_SINGLE = "single"
+SCREEN_CREATE = "create"
+SCREEN_JOIN = "join"
+
+SCREEN_TITLES = {
+    SCREEN_SINGLE: "单机对局",
+    SCREEN_CREATE: "创建房间",
+    SCREEN_JOIN: "加入房间",
+}
+
+MENU_BUTTONS = (
+    (SCREEN_SINGLE, "单机对局"),
+    (SCREEN_CREATE, "创建房间"),
+    (SCREEN_JOIN, "加入房间"),
+)
+
+ACTION_SINGLE = "start_single"
+ACTION_HOST = "start_host"
+ACTION_JOIN = "start_join"
+
+
+class MenuError(ValueError):
+    """菜单参数不合法：人数、端口或地址越界。"""
+
+
+@dataclass(frozen=True)
+class MenuAction:
+    """菜单确认后的开局决定；由入口接线（#41）负责真正启动对局。"""
+
+    kind: str
+    players: int = 2
+    host: str = ""
+    port: int = DEFAULT_PORT
+
+
+def parse_address(text, default_port=DEFAULT_PORT):
+    """解析 ``ip`` 或 ``ip:port``；空地址或非法端口抛 MenuError。"""
+    text = text.strip()
+    if not text:
+        raise MenuError("请填写 Host 地址，例如 192.168.1.5:8765")
+    host, sep, port = text.rpartition(":")
+    if not sep:
+        return text, default_port
+    if not host:
+        raise MenuError(f"地址缺少 IP：{text}")
+    try:
+        value = int(port)
+    except ValueError:
+        raise MenuError(f"端口必须是数字：{text}") from None
+    if not 1 <= value <= 65535:
+        raise MenuError(f"端口需在 1–65535 之间：{value}")
+    return host, value
+
+
+class MainMenu:
+    """主菜单与三个参数页的状态机。"""
+
+    def __init__(self):
+        self.screen = SCREEN_MENU
+        self.players = 2
+        self.port_text = str(DEFAULT_PORT)
+        self.address = ""
+        self.error = ""
+
+    # ---- 页面切换 ----
+
+    def open(self, screen):
+        if screen not in SCREEN_TITLES:
+            raise MenuError(f"未知菜单页：{screen}")
+        self.screen = screen
+        self.error = ""
+        if screen == SCREEN_SINGLE:
+            self.players = min(max(self.players, 1), 4)
+        elif screen == SCREEN_CREATE:
+            self.players = min(max(self.players, 2), 4)
+
+    def back(self):
+        self.screen = SCREEN_MENU
+        self.error = ""
+
+    # ---- 参数 ----
+
+    def set_players(self, count):
+        low, high = (1, 4) if self.screen == SCREEN_SINGLE else (2, 4)
+        if not low <= count <= high:
+            raise MenuError(f"人数需在 {low}–{high} 之间：{count}")
+        self.players = count
+        self.error = ""
+
+    def port_value(self):
+        text = self.port_text.strip()
+        if not text:
+            return DEFAULT_PORT
+        try:
+            value = int(text)
+        except ValueError:
+            raise MenuError(f"端口必须是数字：{text}") from None
+        if not 1 <= value <= 65535:
+            raise MenuError(f"端口需在 1–65535 之间：{value}")
+        return value
+
+    def append_char(self, char):
+        """在创建房间页输入端口、在加入房间页输入地址。"""
+        if len(char) != 1:
+            return
+        if self.screen == SCREEN_CREATE:
+            self.port_text = (self.port_text + char)[:5]
+        elif self.screen == SCREEN_JOIN:
+            self.address = (self.address + char)[:40]
+        else:
+            return
+        self.error = ""
+
+    def backspace(self):
+        if self.screen == SCREEN_CREATE:
+            self.port_text = self.port_text[:-1]
+        elif self.screen == SCREEN_JOIN:
+            self.address = self.address[:-1]
+        else:
+            return
+        self.error = ""
+
+    # ---- 确认 ----
+
+    def confirm(self):
+        """当前页合法时返回 MenuAction；主菜单页返回 None；非法抛 MenuError。"""
+        if self.screen == SCREEN_MENU:
+            return None
+        if self.screen == SCREEN_SINGLE:
+            return MenuAction(ACTION_SINGLE, players=self.players)
+        if self.screen == SCREEN_CREATE:
+            return MenuAction(
+                ACTION_HOST, players=self.players, port=self.port_value()
+            )
+        host, port = parse_address(self.address)
+        return MenuAction(ACTION_JOIN, host=host, port=port)
+
+
+# ---- 布局（渲染与点击共用）----
+
+
+def button_rects():
+    return {
+        key: (BUTTON_X, MENU_TOP + index * MENU_GAP, BUTTON_W, BUTTON_H)
+        for index, (key, _) in enumerate(MENU_BUTTONS)
+    }
+
+
+def option_rect(index):
+    return (BUTTON_X, OPTION_TOP + index * OPTION_GAP, BUTTON_W, BUTTON_H)
+
+
+def confirm_rect():
+    return (BUTTON_X, CONFIRM_Y, CONFIRM_W, CONFIRM_H)
+
+
+def back_rect():
+    return (BUTTON_X + CONFIRM_W + 40, CONFIRM_Y, CONFIRM_W, CONFIRM_H)
+
+
+def _inside(rect, x, y):
+    rx, ry, rw, rh = rect
+    return rx <= x < rx + rw and ry <= y < ry + rh
+
+
+def _options(menu):
+    low = 1 if menu.screen == SCREEN_SINGLE else 2
+    return [(low + index, f"{low + index} 人") for index in range(4 - low + 1)]
+
+
+# ---- 渲染（最小画布接口：clear / rect / text）----
+
+
+def render(canvas, menu):
+    """把菜单画到画布上；返回窗口尺寸 (width, height)。"""
+    canvas.clear(BACKGROUND)
+    canvas.text(
+        MARGIN,
+        36,
+        f"{config.GAME_NAME} v{config.VERSION}",
+        TEXT_COLOR,
+        size=30,
+    )
+
+    if menu.screen == SCREEN_MENU:
+        canvas.text(MARGIN, 110, "请选择开局方式（点击按钮）", MUTED, size=18)
+        for key, label in MENU_BUTTONS:
+            x, y, w, h = button_rects()[key]
+            canvas.rect(x, y, w, h, BUTTON_COLOR, TEXT_COLOR)
+            canvas.text(x + 130, y + 12, label, TEXT_COLOR, size=22)
+        return WIDTH, HEIGHT
+
+    canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], TEXT_COLOR, size=24)
+    if menu.screen == SCREEN_JOIN:
+        shown = menu.address or "（输入 ip[:port]，例如 192.168.1.5:8765）"
+        canvas.text(MARGIN, 150, f"Host 地址：{shown}", TEXT_COLOR, size=18)
+        canvas.text(MARGIN, 180, "回车确认，Esc 返回", MUTED, size=14)
+    else:
+        canvas.text(MARGIN, 140, "选择玩家人数：", MUTED, size=16)
+        for index, (count, label) in enumerate(_options(menu)):
+            x, y, w, h = option_rect(index)
+            fill = SELECTED if count == menu.players else BUTTON_COLOR
+            canvas.rect(x, y, w, h, fill, TEXT_COLOR)
+            canvas.text(x + 150, y + 12, label, TEXT_COLOR, size=20)
+
+    if menu.screen == SCREEN_CREATE:
+        port = menu.port_text or f"{DEFAULT_PORT}（默认）"
+        canvas.text(MARGIN, 390, f"端口：{port}", TEXT_COLOR, size=18)
+
+    x, y, w, h = confirm_rect()
+    canvas.rect(x, y, w, h, ACCENT, None)
+    canvas.text(x + 52, y + 12, "开始", (255, 255, 255), size=18)
+    x, y, w, h = back_rect()
+    canvas.rect(x, y, w, h, BUTTON_COLOR, TEXT_COLOR)
+    canvas.text(x + 52, y + 12, "返回", TEXT_COLOR, size=18)
+
+    if menu.error:
+        canvas.text(MARGIN, HEIGHT - 30, menu.error, DANGER, size=14)
+    return WIDTH, HEIGHT
+
+
+# ---- 输入（字符串按键，pygame 的名称在入口层映射）----
+
+
+def handle_click(position, menu):
+    """点击 → 页面切换或 MenuAction；只改菜单自身状态，不启动对局。"""
+    x, y = position
+    if menu.screen == SCREEN_MENU:
+        for key, _ in MENU_BUTTONS:
+            if _inside(button_rects()[key], x, y):
+                menu.open(key)
+                return None
+        return None
+
+    for index, (count, _) in enumerate(_options(menu)):
+        if _inside(option_rect(index), x, y):
+            menu.set_players(count)
+            return None
+    if _inside(confirm_rect(), x, y):
+        return _confirm(menu)
+    if _inside(back_rect(), x, y):
+        menu.back()
+    return None
+
+
+def handle_key(key, menu):
+    """字符串按键 → 编辑输入 / 确认 / 返回；不产生开局动作以外的副作用。"""
+    if not isinstance(key, str):
+        return None
+    key = key.lower()
+    if key == "escape":
+        menu.back()
+        return None
+    if key in ("enter", "return"):
+        if menu.screen == SCREEN_MENU:
+            return None
+        return _confirm(menu)
+    if key == "backspace":
+        menu.backspace()
+        return None
+    if len(key) == 1:
+        menu.append_char(key)
+    return None
+
+
+def _confirm(menu):
+    try:
+        return menu.confirm()
+    except MenuError as exc:
+        menu.error = str(exc)
+        return None

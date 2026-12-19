@@ -27,7 +27,7 @@ from game.character import PlayerCharacter
 from game.combat import CombatResolver
 from game.event import EventEngine
 from game.net.client import Client, ClientError
-from game.net.server import ERROR, Server
+from game.net.server import ERROR, GAME_OVER, LOBBY, STARTED, Server
 from game.session import (
     PHASE_COMBAT,
     PHASE_OVER,
@@ -161,6 +161,19 @@ def render_view(view, write):
         write(f"对局结束：{view['outcome']}")
 
 
+def format_lobby(view):
+    """把大厅快照排成一行文本（控制台与图形提示共用）。"""
+    labels = []
+    for seat in view.get("seats", []):
+        if seat.get("occupied"):
+            mark = "已准备" if seat.get("ready") else "未准备"
+        else:
+            mark = "空缺"
+        labels.append(f"seat {seat.get('seat')}：{mark}")
+    tail = "（可开局）" if view.get("can_start") else ""
+    return "房间：" + "，".join(labels) + tail
+
+
 def run_single(session, *, read, write):
     """单机控制台主循环：渲染快照 → 读取意图 → 驱动状态机。"""
     write(f"{config.GAME_NAME} v{config.VERSION} 单机模式（控制台）")
@@ -206,9 +219,26 @@ def run_online(address, *, read, write):
             write(text)
 
     def on_broadcast(message):
-        if message.get("type") == ERROR:
+        kind = message.get("type")
+        if kind == ERROR:
             emit(f"Host 提示：{message.get('message', '')}")
             return
+        if kind == GAME_OVER:
+            emit(message.get("message", "本局结束"))
+            done.set()
+            return
+        if kind == STARTED:
+            seats = "、".join(str(seat) for seat in message.get("seats", []))
+            emit(f"对局开始（参战 seat：{seats}）")
+            return
+        if kind == LOBBY:
+            emit(format_lobby(message))
+            return
+        seat = message.get("your_seat")
+        if seat is not None:
+            emit(f"你的座位：seat {seat}")
+        if "lobby" in message:
+            emit(format_lobby(message["lobby"]))
         lines = []
         render_view(message, lines.append)
         with lock:
@@ -231,6 +261,7 @@ def run_online(address, *, read, write):
         return False
     emit(f"已加入房间 {address[0]}:{address[1]}")
     emit(HELP_TEXT)
+    emit("联机指令：ready（准备）、unready（取消准备）、start（仅 Host 开局）")
 
     try:
         while not done.is_set():
@@ -242,6 +273,16 @@ def run_online(address, *, read, write):
                 continue
             if command == "help":
                 emit(HELP_TEXT)
+                continue
+            if command in ("ready", "unready", "start"):
+                try:
+                    if command == "start":
+                        client.send_start()
+                    else:
+                        client.send_ready(command == "ready")
+                except ClientError as exc:
+                    emit(f"发送失败：{exc}")
+                    break
                 continue
             intent = parse_intent(command)
             if intent == QUIT:
@@ -301,6 +342,8 @@ class RemoteController:
         self.view = None
         self.notice = "已加入房间，等待 Host 快照…"
         self.finished = False
+        self.seat = None
+        self.lobby_view = None
         self._lock = threading.Lock()
 
     def connect(self, address, *, client_factory=Client):
@@ -327,9 +370,24 @@ class RemoteController:
         """广播由 on_broadcast / on_disconnect 回调写入，无需轮询。"""
 
     def on_broadcast(self, message):
-        if message.get("type") == ERROR:
+        kind = message.get("type")
+        if kind == ERROR:
             with self._lock:
                 self.notice = f"Host 提示：{message.get('message', '')}"
+            return
+        if kind == GAME_OVER:
+            with self._lock:
+                self.notice = message.get("message", "本局结束")
+                self.finished = True
+            return
+        if kind == STARTED:
+            with self._lock:
+                self.notice = "对局开始"
+            return
+        if kind == LOBBY:
+            with self._lock:
+                self.lobby_view = message
+                self.notice = format_lobby(message)
             return
         chapter_map = self.chapter_map
         chapter = message.get("chapter")
@@ -344,6 +402,9 @@ class RemoteController:
         with self._lock:
             self.chapter_map = chapter_map
             self.view = message
+            self.lobby_view = message.get("lobby", self.lobby_view)
+            if message.get("your_seat") is not None:
+                self.seat = message["your_seat"]
             self.notice = ""
 
     def on_disconnect(self, reason):

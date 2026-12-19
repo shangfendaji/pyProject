@@ -13,6 +13,8 @@ import threading
 from game.net import protocol
 
 INTENT = "intent"
+READY = "ready"
+START = "start"
 DISCONNECT_REASON = "与 Host 的连接已断开，请重开本局"
 
 _RECV_SIZE = 4096
@@ -98,16 +100,30 @@ class Client:
         """把一条玩家意图发给 Host（只发送，不结算）。"""
         if not isinstance(intent, dict):
             raise ClientError("意图必须是对象")
+        self.send_message({"type": INTENT, "intent": intent})
+
+    def send_message(self, message):
+        """发送一条带 ``type`` 的消息（准备 / 开局等非对局意图）。"""
+        if not isinstance(message, dict) or "type" not in message:
+            raise ClientError("消息必须是带 type 的对象")
         sock = self._sock
         if sock is None or self._closed.is_set():
             raise ClientError("未连接 Host")
-        data = protocol.encode_message({"type": INTENT, "intent": intent})
+        data = protocol.encode_message(message)
         with self._send_lock:
             try:
                 sock.sendall(data)
             except OSError as exc:
                 self._disconnect(DISCONNECT_REASON)
-                raise ClientError("发送意图失败，连接已断开") from exc
+                raise ClientError("发送消息失败，连接已断开") from exc
+
+    def send_ready(self, ready=True):
+        """准备 / 取消准备（Host 始终视为准备）。"""
+        self.send_message({"type": READY, "ready": bool(ready)})
+
+    def send_start(self):
+        """请求开局（仅 Host 有效，服务器会校验准备状态）。"""
+        self.send_message({"type": START})
 
     # ---- 接收 ----
 
