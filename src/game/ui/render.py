@@ -40,6 +40,27 @@ MARKER_SYMBOLS = {
     board_module.MARKER_EXIT: "E",
 }
 
+# ---- 角色素材（PR #44 已合入 assets/）----
+import os as _os
+_ASSETS_ROOT = _os.path.normpath(
+    _os.path.join(_os.path.dirname(__file__), "..", "..", "..", "assets")
+)
+ROLE_ASSET_FILES = {
+    "战士": "char_warrior.png",
+    "游侠": "char_ranger.png",
+    "法师": "char_mage.png",
+    "医师": "char_medic.png",
+}
+
+
+def role_asset_path(role):
+    """角色职业名 → PNG 文件绝对路径；找不到返回 None。"""
+    filename = ROLE_ASSET_FILES.get(role)
+    if filename is None:
+        return None
+    path = _os.path.join(_ASSETS_ROOT, filename)
+    return path if _os.path.isfile(path) else None
+
 # 面板里固定预留的名额；实际渲染/点击按「至少这么多、按快照数量放大」计算。
 ENEMY_SLOTS = 4
 PLAYER_SLOTS = 4
@@ -242,21 +263,21 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
         for index, player in enumerate(players):
             # 同格多人时错开叠放，保证每个人都与站位可见。
             offset = index * 5
-            canvas.rect(
-                rx + 6 + offset,
-                ry + 6 + offset,
-                rw - 12 - offset,
-                rh - 12 - offset,
-                PLAYER_COLOR,
-                None,
-            )
-            canvas.text(
-                rx + 9 + offset,
-                ry + 6 + offset,
-                player.get("name", "?"),
-                (255, 255, 255),
-                size=12,
-            )
+            px = rx + offset
+            py = ry + offset
+            pw = rw - offset
+            ph = rh - offset
+            asset = role_asset_path(player.get("role"))
+            tile = layout.tile_size
+            if asset and hasattr(canvas, "image") and canvas.image(px, py, asset, size=tile - offset * 2):
+                # 贴图成功：倒地叠红叉
+                if player.get("downed"):
+                    canvas.text(px + (tile - offset * 2) // 2 - 6, py + (tile - offset * 2) // 2 - 10,
+                                "X", (200, 40, 40), size=28)
+            else:
+                # fallback：蓝方块
+                canvas.rect(px + 6, py + 6, pw - 12, ph - 12, PLAYER_COLOR, None)
+                canvas.text(px + 9, py + 6, player.get("name", "?"), (255, 255, 255), size=12)
         enemies = enemies_by_pos.get((x, y), [])
         for index, enemy in enumerate(enemies):
             offset = index * 4
@@ -372,14 +393,27 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None):
         )
 
     if view.get("phase") == session_module.PHASE_OVER:
-        outcome = view.get("outcome")
-        canvas.text(
-            layout.panel_x,
-            layout.log_y + LOG_LINES * LOG_LINE_HEIGHT + 4,
-            f"对局结束：{outcome}",
-            DANGER,
-            size=20,
-        )
+        outcome = view.get("outcome", "对局结束")
+        # 深灰遮罩（盖住对局画面）
+        canvas.rect(0, 0, layout.width, layout.height, (40, 40, 40), None)
+        # 居中大号标题
+        canvas.text(layout.width // 2 - 120, layout.height // 2 - 80,
+                    f"对局结束：{outcome}", (255, 220, 120), size=36)
+        # 两个按钮（用 over_button_rects 统一计算）
+        rect_menu, rect_quit = over_button_rects(layout)
+        canvas.rect(*rect_menu, BUTTON_COLOR, TILE_OUTLINE)
+        canvas.text(rect_menu[0] + 28, rect_menu[1] + 8, "返回主菜单", TEXT_COLOR, size=14)
+        canvas.rect(*rect_quit, BUTTON_COLOR, TILE_OUTLINE)
+        canvas.text(rect_quit[0] + 56, rect_quit[1] + 8, "退出", TEXT_COLOR, size=14)
+
+
+def over_button_rects(layout):
+    """结束页两个按钮的 rect（事件层在 render 前需要用）。"""
+    btn_w, btn_h = 180, BUTTON_HEIGHT
+    cx = layout.width // 2 - btn_w // 2
+    rect_menu = (cx, layout.height // 2 - 10, btn_w, btn_h)
+    rect_quit = (cx, layout.height // 2 + 30, btn_w, btn_h)
+    return rect_menu, rect_quit
 
 
 def render(canvas, view, chapter_map, *, layout=None, your_seat=None) -> Layout:
@@ -603,3 +637,25 @@ class PygameCanvas:
         font = self._get_font(size)
         surface = font.render(str(text), True, color)
         self.screen.blit(surface, (x, y))
+
+    def image(self, x, y, path, *, size=48):
+        """加载图片并 blit 到 (x,y)，缩到 size×size。找不到文件返回 False（调用方 fallback）。"""
+        import os
+        pygame = self._pygame
+        if not hasattr(self, "_images"):
+            self._images = {}
+        cache_key = (path, size)
+        if cache_key not in self._images:
+            if not path or not os.path.isfile(path):
+                self._images[cache_key] = None
+            else:
+                try:
+                    sur = pygame.image.load(path).convert_alpha()
+                    self._images[cache_key] = pygame.transform.scale(sur, (size, size))
+                except Exception:
+                    self._images[cache_key] = None
+        sur = self._images[cache_key]
+        if sur is None:
+            return False
+        self.screen.blit(sur, (x, y))
+        return True

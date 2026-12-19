@@ -613,6 +613,7 @@ class GameSession:
         return {
             "seat": player.seat,
             "name": player.name,
+            "role": player.role,
             "pos": list(self._position(player)),
             "hp": player.hp,
             "max_hp": player.max_hp,
