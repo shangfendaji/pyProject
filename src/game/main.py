@@ -27,7 +27,7 @@ from game.character import PlayerCharacter
 from game.combat import CombatResolver
 from game.event import EventEngine
 from game.net.client import Client, ClientError
-from game.net.server import ERROR, Server
+from game.net.server import ERROR, GAME_OVER, LOBBY, STARTED, Server
 from game.session import (
     PHASE_COMBAT,
     PHASE_OVER,
@@ -161,6 +161,19 @@ def render_view(view, write):
         write(f"对局结束：{view['outcome']}")
 
 
+def format_lobby(view):
+    """把大厅快照排成一行文本（控制台与图形提示共用）。"""
+    labels = []
+    for seat in view.get("seats", []):
+        if seat.get("occupied"):
+            mark = "已准备" if seat.get("ready") else "未准备"
+        else:
+            mark = "空缺"
+        labels.append(f"seat {seat.get('seat')}：{mark}")
+    tail = "（可开局）" if view.get("can_start") else ""
+    return "房间：" + "，".join(labels) + tail
+
+
 def run_single(session, *, read, write):
     """单机控制台主循环：渲染快照 → 读取意图 → 驱动状态机。"""
     write(f"{config.GAME_NAME} v{config.VERSION} 单机模式（控制台）")
@@ -191,12 +204,13 @@ def run_single(session, *, read, write):
         render_view(view, write)
 
 
-def run_online(address, *, read, write):
+def run_online(address, *, read, write, claim_token=None):
     """联机控制台主循环：指令发给 Host 结算，Host 广播由接收线程渲染。
 
     与单机共用 `parse_intent` / `render_view` / `HELP_TEXT`，只是会话从本地
     状态机换成「发意图 + 收广播」。合法性与阶段约束全由 Host 的状态机判定，
-    客户端不自行拦截。返回是否成功加入过房间。
+    客户端不自行拦截。`claim_token` 用于开房者认领 Host 座位。返回是否成功
+    加入过房间。
     """
     lock = threading.Lock()
     done = threading.Event()
@@ -206,9 +220,26 @@ def run_online(address, *, read, write):
             write(text)
 
     def on_broadcast(message):
-        if message.get("type") == ERROR:
+        kind = message.get("type")
+        if kind == ERROR:
             emit(f"Host 提示：{message.get('message', '')}")
             return
+        if kind == GAME_OVER:
+            emit(message.get("message", "本局结束"))
+            done.set()
+            return
+        if kind == STARTED:
+            seats = "、".join(str(seat) for seat in message.get("seats", []))
+            emit(f"对局开始（参战 seat：{seats}）")
+            return
+        if kind == LOBBY:
+            emit(format_lobby(message))
+            return
+        seat = message.get("your_seat")
+        if seat is not None:
+            emit(f"你的座位：seat {seat}")
+        if "lobby" in message:
+            emit(format_lobby(message["lobby"]))
         lines = []
         render_view(message, lines.append)
         with lock:
@@ -225,12 +256,13 @@ def run_online(address, *, read, write):
         address[0], address[1], on_broadcast=on_broadcast, on_disconnect=on_disconnect
     )
     try:
-        client.connect()
+        client.connect(claim_token=claim_token)
     except OSError as exc:
         write(f"连接 Host 失败：{exc}")
         return False
     emit(f"已加入房间 {address[0]}:{address[1]}")
     emit(HELP_TEXT)
+    emit("联机指令：ready（准备）、unready（取消准备）、start（仅 Host 开局）")
 
     try:
         while not done.is_set():
@@ -242,6 +274,16 @@ def run_online(address, *, read, write):
                 continue
             if command == "help":
                 emit(HELP_TEXT)
+                continue
+            if command in ("ready", "unready", "start"):
+                try:
+                    if command == "start":
+                        client.send_start()
+                    else:
+                        client.send_ready(command == "ready")
+                except ClientError as exc:
+                    emit(f"发送失败：{exc}")
+                    break
                 continue
             intent = parse_intent(command)
             if intent == QUIT:
@@ -301,17 +343,22 @@ class RemoteController:
         self.view = None
         self.notice = "已加入房间，等待 Host 快照…"
         self.finished = False
+        self.seat = None
+        self.lobby_view = None
         self._lock = threading.Lock()
 
-    def connect(self, address, *, client_factory=Client):
-        """建立连接并挂上广播/断线回调；失败抛 OSError（由入口提示）。"""
+    def connect(self, address, *, client_factory=Client, claim_token=None):
+        """建立连接并挂上广播/断线回调；失败抛 OSError（由入口提示）。
+
+        `claim_token` 非空时以 Host 身份认领 seat 1。
+        """
         self.client = client_factory(
             address[0],
             address[1],
             on_broadcast=self.on_broadcast,
             on_disconnect=self.on_disconnect,
         )
-        self.client.connect()
+        self.client.connect(claim_token=claim_token)
         return self
 
     def dispatch(self, intent):
@@ -327,9 +374,24 @@ class RemoteController:
         """广播由 on_broadcast / on_disconnect 回调写入，无需轮询。"""
 
     def on_broadcast(self, message):
-        if message.get("type") == ERROR:
+        kind = message.get("type")
+        if kind == ERROR:
             with self._lock:
                 self.notice = f"Host 提示：{message.get('message', '')}"
+            return
+        if kind == GAME_OVER:
+            with self._lock:
+                self.notice = message.get("message", "本局结束")
+                self.finished = True
+            return
+        if kind == STARTED:
+            with self._lock:
+                self.notice = "对局开始"
+            return
+        if kind == LOBBY:
+            with self._lock:
+                self.lobby_view = message
+                self.notice = format_lobby(message)
             return
         chapter_map = self.chapter_map
         chapter = message.get("chapter")
@@ -344,6 +406,9 @@ class RemoteController:
         with self._lock:
             self.chapter_map = chapter_map
             self.view = message
+            self.lobby_view = message.get("lobby", self.lobby_view)
+            if message.get("your_seat") is not None:
+                self.seat = message["your_seat"]
             self.notice = ""
 
     def on_disconnect(self, reason):
@@ -467,11 +532,21 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
         pygame.quit()
 
 
-def run_online_ui(address, chapter_map, *, pump=None, frames=None, client_factory=Client):
+def run_online_ui(
+    address,
+    chapter_map,
+    *,
+    pump=None,
+    frames=None,
+    client_factory=Client,
+    claim_token=None,
+):
     """联机图形界面：连 Host、收发意图与广播；返回是否成功加入过房间。"""
     controller = RemoteController(chapter_map)
     try:
-        controller.connect(address, client_factory=client_factory)
+        controller.connect(
+            address, client_factory=client_factory, claim_token=claim_token
+        )
     except OSError as exc:
         print(f"连接 Host 失败：{exc}")
         return False
@@ -495,7 +570,13 @@ def host_game(
     chapter_map = board.load_map(chapter)
     session = build_local_session(chapter, player_count, chapter_map=chapter_map)
     try:
-        server = Server(session, host=HOST_BIND, port=port).start()
+        server = Server(
+            session,
+            host=HOST_BIND,
+            port=port,
+            require_start=True,
+            reserve_host=True,
+        ).start()
     except OSError as exc:
         (write or print)(f"无法在端口 {port} 开房：{exc}")
         return False
@@ -506,8 +587,13 @@ def host_game(
         )
         address = (LOCAL_HOST, server.port)
         if console:
-            return run_online(address, read=read or _console_read, write=write or print)
-        return run_online_ui(address, chapter_map)
+            return run_online(
+                address,
+                read=read or _console_read,
+                write=write or print,
+                claim_token=server.host_token,
+            )
+        return run_online_ui(address, chapter_map, claim_token=server.host_token)
     finally:
         server.stop()
 

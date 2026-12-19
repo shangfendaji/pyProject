@@ -73,6 +73,8 @@ class LoopbackClient:
     def __init__(self, port, timeout=2.0):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.buffer = b""
+        # 入房握手：服务器按 hello 分配 seat 后回欢迎快照。
+        self.sock.sendall(protocol.encode_message({"type": "hello"}))
 
     def send(self, message):
         self.sock.sendall(protocol.encode_message(message))
@@ -84,13 +86,24 @@ class LoopbackClient:
         while b"\n" not in self.buffer:
             try:
                 chunk = self.sock.recv(4096)
-            except ConnectionResetError:
+            except (ConnectionResetError, socket.timeout):
                 return None
             if not chunk:
                 return None
             self.buffer += chunk
         frame, self.buffer = self.buffer.split(b"\n", 1)
         return protocol.decode_stream(frame + b"\n")[0]
+
+    def recv_until(self, predicate, timeout=2.0):
+        """跳过不关心的帧（如加入时的大厅广播），返回第一条命中的消息。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            message = self.recv()
+            if message is None:
+                return None
+            if predicate(message):
+                return message
+        return None
 
     def close(self):
         self.sock.close()
@@ -131,13 +144,17 @@ def test_intent_is_resolved_by_state_machine_and_broadcast_to_all(server):
     first = LoopbackClient(server.port)
     second = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 2)
-    first.recv()
-    second.recv()
+    first.recv_until(lambda message: message.get("type") == "broadcast")
+    second.recv_until(lambda message: message.get("type") == "broadcast")
 
     first.send_intent({"type": "end_turn"})
 
-    broadcast_first = first.recv()
-    broadcast_second = second.recv()
+    broadcast_first = first.recv_until(
+        lambda message: message.get("type") == "broadcast"
+    )
+    broadcast_second = second.recv_until(
+        lambda message: message.get("type") == "broadcast"
+    )
 
     assert broadcast_first == broadcast_second
     assert broadcast_first["type"] == "broadcast"
@@ -155,17 +172,19 @@ def test_invalid_intent_replies_error_to_sender_only(server):
     first = LoopbackClient(server.port)
     second = LoopbackClient(server.port)
     assert wait_for(lambda: server.client_count == 2)
-    first.recv()
-    second.recv()
+    first.recv_until(lambda message: message.get("type") == "broadcast")
+    second.recv_until(lambda message: message.get("type") == "broadcast")
 
     first.send_intent({"type": "move", "path": [[9, 9]]})
 
-    reply = first.recv()
+    reply = first.recv_until(lambda message: message.get("type") == "error")
     assert reply["type"] == "error"
 
     second.sock.settimeout(0.3)
-    with pytest.raises(socket.timeout):
-        second.recv()
+    assert (
+        second.recv_until(lambda message: message.get("type") == "error", timeout=0.5)
+        is None
+    )
 
     assert server.session.current_seat == 1
     assert (server.session.players[0].x, server.session.players[0].y) == (0, 0)
@@ -204,7 +223,8 @@ def test_broken_frame_replies_protocol_error_and_closes(server):
 
 
 def test_fifth_client_is_rejected_when_room_is_full():
-    srv = Server(make_session(), port=0).start()
+    players = [make_player(seat) for seat in range(1, 5)]
+    srv = Server(make_session(players), port=0).start()
     clients = []
     try:
         clients = [LoopbackClient(srv.port) for _ in range(4)]

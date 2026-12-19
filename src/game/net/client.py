@@ -13,6 +13,10 @@ import threading
 from game.net import protocol
 
 INTENT = "intent"
+READY = "ready"
+START = "start"
+HELLO = "hello"
+CLAIM_HOST = "claim_host"
 DISCONNECT_REASON = "与 Host 的连接已断开，请重开本局"
 
 _RECV_SIZE = 4096
@@ -49,9 +53,11 @@ class Client:
 
     # ---- 生命周期 ----
 
-    def connect(self):
-        """连接 Host 并开始后台接收广播。
+    def connect(self, claim_token=None):
+        """连接 Host，先发入房消息，再开始后台接收广播。
 
+        入房消息决定 seat：普通玩家发 ``hello`` 由服务器按顺序分配；
+        开房者传 ``claim_token`` 发 ``claim_host`` 认领预留的 seat 1。
         一个实例一次生命周期：close() 或断线之后不能再 connect()，
         需要重连请新建实例。
         """
@@ -69,6 +75,10 @@ class Client:
                 self._close_socket(sock)
                 raise ClientError("客户端已关闭，需新建实例")
             self._sock = sock
+        if claim_token is None:
+            self.send_message({"type": HELLO})
+        else:
+            self.send_message({"type": CLAIM_HOST, "token": claim_token})
         self._reader = threading.Thread(
             target=self._read_loop, args=(sock,), name="game-client-recv", daemon=True
         )
@@ -98,16 +108,30 @@ class Client:
         """把一条玩家意图发给 Host（只发送，不结算）。"""
         if not isinstance(intent, dict):
             raise ClientError("意图必须是对象")
+        self.send_message({"type": INTENT, "intent": intent})
+
+    def send_message(self, message):
+        """发送一条带 ``type`` 的消息（准备 / 开局等非对局意图）。"""
+        if not isinstance(message, dict) or "type" not in message:
+            raise ClientError("消息必须是带 type 的对象")
         sock = self._sock
         if sock is None or self._closed.is_set():
             raise ClientError("未连接 Host")
-        data = protocol.encode_message({"type": INTENT, "intent": intent})
+        data = protocol.encode_message(message)
         with self._send_lock:
             try:
                 sock.sendall(data)
             except OSError as exc:
                 self._disconnect(DISCONNECT_REASON)
-                raise ClientError("发送意图失败，连接已断开") from exc
+                raise ClientError("发送消息失败，连接已断开") from exc
+
+    def send_ready(self, ready=True):
+        """准备 / 取消准备（Host 始终视为准备）。"""
+        self.send_message({"type": READY, "ready": bool(ready)})
+
+    def send_start(self):
+        """请求开局（仅 Host 有效，服务器会校验准备状态）。"""
+        self.send_message({"type": START})
 
     # ---- 接收 ----
 

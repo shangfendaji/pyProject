@@ -97,12 +97,21 @@ def test_two_clients_receive_the_same_broadcast():
         second = start_console_client(address)
         assert wait_until(lambda: server.client_count == 2)
 
-        # 两个客户端都先收到 Host 补发的当前对局快照。
+        # 两个客户端都先收到 Host 补发的当前对局快照与自己的 seat。
         assert wait_until(
             lambda: rendered_lines(first[2]) and rendered_lines(second[2])
         )
+        assert wait_until(
+            lambda: any("你的座位：seat 1" in line for line in first[2] + second[2])
+        )
+        # 只有 seat 1 的连接能行动，发结束回合的必须是那一个。
+        seat_one = (
+            first
+            if any("你的座位：seat 1" in line for line in first[2])
+            else second
+        )
 
-        first[1].put("end")
+        seat_one[1].put("end")
 
         def both_saw_the_broadcast():
             marker = "玩家1 结束回合"
@@ -163,6 +172,34 @@ def test_host_game_opens_room_and_joins_locally():
     assert result["joined"] is True
     assert any("房间已开启" in line for line in output)
     assert any("已加入房间" in line for line in output)
+
+
+def test_host_game_with_single_player_can_enter_game():
+    """--players 1 的单人调试房没有准备阶段：连上即可操作（回归）。"""
+    inbox = queue.Queue()
+    output = []
+    result = {}
+
+    def target():
+        result["joined"] = main_module.host_game(
+            0, player_count=1, read=inbox.get, write=output.append
+        )
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    try:
+        assert wait_until(
+            lambda: any("你的座位：seat 1" in line for line in output)
+        )
+        inbox.put("end")
+        inbox.put("quit")
+        thread.join(timeout=3)
+    finally:
+        if thread.is_alive():
+            inbox.put("quit")
+
+    assert result["joined"] is True
+    assert not any("对局尚未开始" in line for line in output)
 
 
 def test_main_rejects_multiple_modes(capsys):
