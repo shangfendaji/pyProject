@@ -206,6 +206,95 @@ def test_run_online_ui_reports_connection_failure(capsys):
     assert "连接 Host 失败" in capsys.readouterr().out
 
 
+# ---- 大厅界面接线（issue #47）----
+
+
+class LobbyClient:
+    """记录 ready / start 顶层消息的假客户端（大厅阶段不涉及对局意图）。"""
+
+    def __init__(self, *args, **kwargs):
+        self.prepare_flags = []
+        self.starts = 0
+
+    def connect(self, claim_token=None):
+        pass
+
+    def send_ready(self, ready=True):
+        self.prepare_flags.append(bool(ready))
+
+    def send_start(self):
+        self.starts += 1
+
+    def send_intent(self, intent):
+        pass
+
+    def close(self):
+        pass
+
+
+def make_lobby_view(capacity=2, can_start=False):
+    return {
+        "type": "lobby",
+        "capacity": capacity,
+        "started": False,
+        "can_start": can_start,
+        "seats": [
+            {"seat": seat, "occupied": seat <= capacity, "ready": seat == 1}
+            for seat in range(1, capacity + 1)
+        ],
+    }
+
+
+def lobby_controller(seat, lobby):
+    controller = main_module.RemoteController(board.load_map("chapter1"))
+    controller.seat = seat
+    controller.lobby_view = lobby
+    controller.client = LobbyClient()
+    return controller
+
+
+def test_run_ui_lobby_click_prepare_sends_ready_message():
+    controller = lobby_controller(2, make_lobby_view())
+    layout = main_module.ui_render.make_lobby_layout(2)
+    x, y, w, h = layout.prepare_rect
+    pump = scripted_pump(
+        [
+            [
+                pygame.event.Event(
+                    pygame.MOUSEBUTTONDOWN, button=1, pos=(x + w // 2, y + h // 2)
+                )
+            ],
+            [pygame.event.Event(pygame.QUIT)],
+        ]
+    )
+
+    main_module.run_ui(controller, pump=pump, frames=5)
+
+    assert controller.client.prepare_flags == [True]
+    assert controller.client.starts == 0
+
+
+def test_run_ui_lobby_host_click_start_sends_start_message():
+    controller = lobby_controller(1, make_lobby_view(can_start=True))
+    layout = main_module.ui_render.make_lobby_layout(2)
+    x, y, w, h = layout.start_rect
+    pump = scripted_pump(
+        [
+            [
+                pygame.event.Event(
+                    pygame.MOUSEBUTTONDOWN, button=1, pos=(x + w // 2, y + h // 2)
+                )
+            ],
+            [pygame.event.Event(pygame.QUIT)],
+        ]
+    )
+
+    main_module.run_ui(controller, pump=pump, frames=5)
+
+    assert controller.client.starts == 1
+    assert controller.client.prepare_flags == []
+
+
 # ---- 主菜单（issue #41）----
 
 
