@@ -57,9 +57,10 @@ class OneEncounterEngine:
 def start_ambush(rng, enemies=("杂兵",)):
     player = PlayerCharacter("战士甲", "战士", 1, weapon="长剑")
     engine = OneEncounterEngine(enemies)
+    cells = {(0, 0): Cell(event_id="ambush"), (1, 0): Cell()}
     session = GameSession(
         "chapter1",
-        {(0, 0): Cell(event_id="ambush")},
+        cells,
         [player],
         event_engine=engine,
         resolver=CombatResolver(rng),
@@ -77,7 +78,17 @@ def test_real_session_attack_turns_enemy_ai_and_win_use_combat_resolver():
     assert opening["phase"] == PHASE_COMBAT
     assert opening["side"] == "玩家" and opening["current_seat"] == 1
     assert opening["enemies"] == [
-        {"index": 0, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False}
+        {
+            "index": 0,
+            "name": "杂兵",
+            "hp": 8,
+            "max_hp": 8,
+            "boss": False,
+            "down": False,
+            "pos": [1, 0],
+            "range": 1,
+            "move_points": 3,
+        }
     ]
     assert engine.calls == ["ambush"]
     assert isinstance(session.resolver, CombatResolver)
@@ -112,11 +123,13 @@ def test_real_session_attack_turns_enemy_ai_and_win_use_combat_resolver():
 def test_real_session_enemy_turn_can_critically_down_low_hp_player():
     rng = ScriptedRng([2, 20, 20])
     fighter = PlayerCharacter("战士甲", "战士", 1, weapon="长剑")
-    ranger = PlayerCharacter("游侠乙", "游侠", 2, hp=3)  # AC 14, HP 3
+    ranger = PlayerCharacter("游侠乙", "游侠", 2, hp=3, x=1, y=1)  # AC 14, HP 3
     engine = OneEncounterEngine(["Boss"])
+    cells = {(x, y): Cell() for x in range(2) for y in range(2)}
+    cells[(0, 0)] = Cell(event_id="ambush")
     session = GameSession(
         "chapter1",
-        {(0, 0): Cell(event_id="ambush")},
+        cells,
         [fighter, ranger],
         event_engine=engine,
         resolver=CombatResolver(rng),
