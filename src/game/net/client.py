@@ -15,6 +15,7 @@ from game.net import protocol
 INTENT = "intent"
 READY = "ready"
 START = "start"
+CLAIM_HOST = "claim_host"
 DISCONNECT_REASON = "与 Host 的连接已断开，请重开本局"
 
 _RECV_SIZE = 4096
@@ -124,6 +125,10 @@ class Client:
     def send_start(self):
         """请求开局（仅 Host 有效，服务器会校验准备状态）。"""
         self.send_message({"type": START})
+
+    def send_claim_host(self, token):
+        """开房者认领预留的 Host 座位（seat 1）。"""
+        self.send_message({"type": CLAIM_HOST, "token": token})
 
     # ---- 接收 ----
 

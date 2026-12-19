@@ -20,12 +20,14 @@ class LobbyError(RuntimeError):
 class Lobby:
     """一间房间在准备阶段的连接 / 座位 / 准备状态。"""
 
-    def __init__(self, capacity=MAX_PLAYERS):
+    def __init__(self, capacity=MAX_PLAYERS, *, reserve_host=False):
         if not MIN_PLAYERS <= capacity <= MAX_PLAYERS:
             raise ValueError(
                 f"房间人数需在 {MIN_PLAYERS}–{MAX_PLAYERS} 之间：{capacity}"
             )
         self.capacity = capacity
+        # reserve_host：seat 1 留给开房者认领（claim_host），不按连接顺序自动分配。
+        self.reserve_host = reserve_host
         self.started = False
         self._seats = {}
         self._conns = {}
@@ -34,7 +36,11 @@ class Lobby:
     # ---- 连接与座位 ----
 
     def join(self, conn):
-        """分配 seat：第一个连入的是 Host（seat 1），其余按顺序 2/3/4。"""
+        """分配 seat：普通房间第一个连入的是 Host（seat 1），其余按顺序 2/3/4。
+
+        预留 Host 座位（``reserve_host``）的房间跳过 seat 1，等开房者用
+        `claim_host` 认领，避免远程玩家抢先拿到 Host 身份。
+        """
         if self.started:
             raise LobbyError("对局已开始")
         if conn in self._conns:
@@ -49,9 +55,30 @@ class Lobby:
             self._ready.add(seat)
         return seat
 
+    def claim_host(self, conn):
+        """开房者认领预留的 seat 1（已在其他 seat 的连接会被挪到 seat 1）。"""
+        if not self.reserve_host:
+            raise LobbyError("该房间未预留 Host 座位")
+        if self.started:
+            raise LobbyError("对局已开始")
+        if HOST_SEAT in self._seats:
+            raise LobbyError("Host 座位已被认领")
+        current = self._conns.get(conn)
+        if current is None and len(self._seats) >= self.capacity:
+            raise LobbyError("房间已满")
+        if current is not None:
+            del self._seats[current]
+            self._ready.discard(current)
+        self._seats[HOST_SEAT] = conn
+        self._conns[conn] = HOST_SEAT
+        self._ready.add(HOST_SEAT)
+        return HOST_SEAT
+
     def _next_seat(self):
-        """返回最小的空 seat；满员返回 None。"""
+        """返回最小的空 seat；预留 Host 座位时跳过 seat 1；满员返回 None。"""
         for seat in range(1, self.capacity + 1):
+            if seat == HOST_SEAT and self.reserve_host:
+                continue
             if seat not in self._seats:
                 return seat
         return None

@@ -14,13 +14,19 @@ from game.net.server import Server
 from game.session import GameSession
 
 
-def make_session():
+def make_session(player_count=2):
     cells = {
         (x, y): session_module.Cell() for x in range(3) for y in range(3)
     }
     players = [
-        PlayerCharacter("玩家1", "战士", 1),
-        PlayerCharacter("玩家2", "游侠", 2, x=1, y=1),
+        PlayerCharacter(
+            f"玩家{seat}",
+            "战士" if seat == 1 else "游侠",
+            seat,
+            x=(seat - 1) % 3,
+            y=(seat - 1) // 3,
+        )
+        for seat in range(1, player_count + 1)
     ]
     return GameSession(chapter_id="chapter1", cells=cells, players=players)
 
@@ -215,5 +221,95 @@ def test_host_disconnect_ends_the_game_for_others():
         assert ended is not None
         assert "本局结束" in ended["message"]
         assert server.lobby.host_connected is False
+    finally:
+        server.stop()
+
+
+def test_intents_are_rejected_before_game_starts():
+    server = Server(make_session(), port=0, require_start=True).start()
+    try:
+        host = connect(server)
+        welcome(host)
+
+        host.send_message({"type": "intent", "intent": {"type": "end_turn"}})
+
+        rejected = host.recv_until(lambda message: message.get("type") == "error")
+        assert rejected is not None
+        assert rejected["message"] == "对局尚未开始"
+        assert server.session.current_seat == 1
+        assert server.session.log == []
+
+        server.lobby.started = True
+        host.send_message({"type": "intent", "intent": {"type": "end_turn"}})
+        settled = host.recv_until(
+            lambda message: message.get("type") == "broadcast"
+        )
+        assert settled["current_seat"] == 2
+    finally:
+        server.stop()
+
+
+def test_host_claims_reserved_seat_with_token():
+    session = make_session(3)
+    server = Server(session, port=0, require_start=True, reserve_host=True).start()
+    try:
+        remote = connect(server)
+        assert welcome(remote)["your_seat"] == 2
+
+        host = connect(server)
+        assert welcome(host)["your_seat"] == 3
+
+        host.send_message({"type": "claim_host", "token": "错误令牌"})
+        denied = host.recv_until(lambda message: message.get("type") == "error")
+        assert denied["message"] == "无效的 Host 令牌"
+
+        host.send_message({"type": "claim_host", "token": server.host_token})
+        claimed = host.recv_until(
+            lambda message: message.get("type") == "broadcast"
+            and message.get("your_seat") == 1
+        )
+        assert claimed is not None
+        assert server.lobby.seat_of(server.lobby.conn_of(1)) == 1
+        assert server.lobby.occupied_seats == (1, 2)
+    finally:
+        server.stop()
+
+
+def test_room_capacity_matches_player_count():
+    session = make_session(2)
+    server = Server(session, port=0).start()
+    try:
+        first = connect(server)
+        second = connect(server)
+        welcome(first)
+        welcome(second)
+
+        extra = connect(server)
+        rejected = extra.recv_until(lambda message: message.get("type") == "error")
+
+        assert rejected is not None
+        assert "房间已满" in rejected["message"]
+        assert server.lobby.capacity == 2
+    finally:
+        server.stop()
+
+
+def test_ready_is_rejected_after_game_started():
+    server = Server(make_session(), port=0).start()
+    try:
+        first = connect(server)
+        second = connect(server)
+        welcome(first)
+        welcome(second)
+        second.send_ready()
+        lobby_of(first, lambda message: message["can_start"] is True)
+        first.send_start()
+        second.recv_until(lambda message: message.get("type") == "started")
+
+        second.send_ready(False)
+        rejected = second.recv_until(lambda message: message.get("type") == "error")
+
+        assert rejected is not None
+        assert rejected["message"] == "对局已开始"
     finally:
         server.stop()

@@ -19,9 +19,11 @@ def make_session():
         (x, y): session_module.Cell() for x in range(3) for y in range(3)
     }
     players = [
-        PlayerCharacter("玩家1", "战士", 1),
-        PlayerCharacter("玩家2", "游侠", 2, x=1, y=1),
+        PlayerCharacter(f"玩家{seat}", "战士" if seat == 1 else "游侠", seat)
+        for seat in range(1, 5)
     ]
+    for player in players:
+        player.x, player.y = (player.seat - 1) % 3, (player.seat - 1) // 3
     return GameSession(chapter_id="chapter1", cells=cells, players=players)
 
 
@@ -134,12 +136,12 @@ def test_current_seat_intent_settles_and_broadcasts_to_all():
         assert seen_by_first["log"] == seen_by_second["log"]
         assert "玩家1 结束回合" in seen_by_first["log"]
 
-        # 轮到 seat 2 后，它的意图不再被拒。
+        # 轮到 seat 2 后，它的意图不再被拒（4 人局，下一位是 seat 3）。
         second.send_intent({"type": "end_turn"})
-        back_to_first = first.recv_until(
-            lambda m: m.get("type") == "broadcast" and m.get("current_seat") == 1
+        back_to_third = first.recv_until(
+            lambda m: m.get("type") == "broadcast" and m.get("current_seat") == 3
         )
-        assert back_to_first is not None
+        assert back_to_third is not None
     finally:
         server.stop()
 

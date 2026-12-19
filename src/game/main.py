@@ -204,12 +204,13 @@ def run_single(session, *, read, write):
         render_view(view, write)
 
 
-def run_online(address, *, read, write):
+def run_online(address, *, read, write, claim_token=None):
     """联机控制台主循环：指令发给 Host 结算，Host 广播由接收线程渲染。
 
     与单机共用 `parse_intent` / `render_view` / `HELP_TEXT`，只是会话从本地
     状态机换成「发意图 + 收广播」。合法性与阶段约束全由 Host 的状态机判定，
-    客户端不自行拦截。返回是否成功加入过房间。
+    客户端不自行拦截。`claim_token` 用于开房者认领 Host 座位。返回是否成功
+    加入过房间。
     """
     lock = threading.Lock()
     done = threading.Event()
@@ -260,6 +261,11 @@ def run_online(address, *, read, write):
         write(f"连接 Host 失败：{exc}")
         return False
     emit(f"已加入房间 {address[0]}:{address[1]}")
+    if claim_token is not None:
+        try:
+            client.send_claim_host(claim_token)
+        except ClientError as exc:
+            emit(f"认领 Host 座位失败：{exc}")
     emit(HELP_TEXT)
     emit("联机指令：ready（准备）、unready（取消准备）、start（仅 Host 开局）")
 
@@ -528,7 +534,15 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
         pygame.quit()
 
 
-def run_online_ui(address, chapter_map, *, pump=None, frames=None, client_factory=Client):
+def run_online_ui(
+    address,
+    chapter_map,
+    *,
+    pump=None,
+    frames=None,
+    client_factory=Client,
+    claim_token=None,
+):
     """联机图形界面：连 Host、收发意图与广播；返回是否成功加入过房间。"""
     controller = RemoteController(chapter_map)
     try:
@@ -536,6 +550,11 @@ def run_online_ui(address, chapter_map, *, pump=None, frames=None, client_factor
     except OSError as exc:
         print(f"连接 Host 失败：{exc}")
         return False
+    if claim_token is not None:
+        try:
+            controller.client.send_claim_host(claim_token)
+        except ClientError as exc:
+            print(f"认领 Host 座位失败：{exc}")
     try:
         run_ui(controller, pump=pump, frames=frames)
     finally:
@@ -556,7 +575,13 @@ def host_game(
     chapter_map = board.load_map(chapter)
     session = build_local_session(chapter, player_count, chapter_map=chapter_map)
     try:
-        server = Server(session, host=HOST_BIND, port=port).start()
+        server = Server(
+            session,
+            host=HOST_BIND,
+            port=port,
+            require_start=True,
+            reserve_host=True,
+        ).start()
     except OSError as exc:
         (write or print)(f"无法在端口 {port} 开房：{exc}")
         return False
@@ -567,8 +592,13 @@ def host_game(
         )
         address = (LOCAL_HOST, server.port)
         if console:
-            return run_online(address, read=read or _console_read, write=write or print)
-        return run_online_ui(address, chapter_map)
+            return run_online(
+                address,
+                read=read or _console_read,
+                write=write or print,
+                claim_token=server.host_token,
+            )
+        return run_online_ui(address, chapter_map, claim_token=server.host_token)
     finally:
         server.stop()
 

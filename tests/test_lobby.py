@@ -177,6 +177,38 @@ def test_view_snapshot_exposes_seats_and_readiness():
     assert view["unready_seats"] == []
 
 
+def test_reserved_host_seat_is_only_assignable_by_claim():
+    lobby = Lobby(capacity=3, reserve_host=True)
+
+    assert lobby.join("远程甲") == 2
+    assert lobby.join("远程乙") == 3
+    # seat 1 预留给开房者，按连接顺序不会被抢走。
+    assert lobby.occupied_seats == (2, 3)
+
+    assert lobby.claim_host("Host") == 1
+    assert lobby.occupied_seats == (1, 2, 3)
+
+
+def test_claim_moves_existing_connection_to_host_seat():
+    lobby = Lobby(capacity=3, reserve_host=True)
+    lobby.join("Host")
+
+    assert lobby.claim_host("Host") == 1
+    assert lobby.occupied_seats == (1,)
+    assert lobby.is_ready("Host") is True
+
+
+def test_claim_rejects_second_host_or_non_reserved_room():
+    lobby = Lobby(capacity=3, reserve_host=True)
+    lobby.claim_host("Host")
+    with pytest.raises(LobbyError, match="已被认领"):
+        lobby.claim_host("冒充者")
+
+    plain = Lobby(capacity=2)
+    with pytest.raises(LobbyError, match="未预留"):
+        plain.claim_host("某人")
+
+
 def test_lobby_is_pure_model_without_socket_or_pygame_imports():
     imported = set()
     for node in ast.walk(ast.parse(inspect.getsource(lobby_module))):

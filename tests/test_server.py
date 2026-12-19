@@ -221,7 +221,8 @@ def test_broken_frame_replies_protocol_error_and_closes(server):
 
 
 def test_fifth_client_is_rejected_when_room_is_full():
-    srv = Server(make_session(), port=0).start()
+    players = [make_player(seat) for seat in range(1, 5)]
+    srv = Server(make_session(players), port=0).start()
     clients = []
     try:
         clients = [LoopbackClient(srv.port) for _ in range(4)]

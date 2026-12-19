@@ -18,6 +18,7 @@ seat 是否等于当前回合的 ``current_seat``，不符回 error「不是你�
 
 from __future__ import annotations
 
+import secrets
 import socket
 import threading
 
@@ -33,6 +34,7 @@ ERROR = "error"
 # v1.1 准备协议的消息类型（见 docs/specs/shangfendaji/主界面与联机准备.md）。
 READY = "ready"
 START = "start"
+CLAIM_HOST = "claim_host"
 LOBBY = "lobby"
 STARTED = "started"
 GAME_OVER = "game_over"
@@ -50,6 +52,9 @@ class Server:
         port=0,
         *,
         max_clients=DEFAULT_MAX_CLIENTS,
+        require_start=False,
+        reserve_host=False,
+        host_token=None,
     ):
         if max_clients < 1:
             raise ValueError("max_clients 至少为 1")
@@ -57,10 +62,18 @@ class Server:
         self.host = host
         self.port = port
         self.max_clients = max_clients
-        # 大厅负责「连接 ↔ seat」与准备状态；房间容量取连接上限（2–4）。
-        self.lobby = Lobby(
-            capacity=min(max(max_clients, MIN_PLAYERS), MAX_PLAYERS)
+        # require_start：开局前拒绝对局意图（正式房间由 host_game 打开）。
+        self.require_start = require_start
+        # 大厅负责「连接 ↔ seat」与准备状态；房间容量与对局角色数对齐。
+        players = list(getattr(session, "players", []))
+        capacity = min(max(len(players), MIN_PLAYERS), MAX_PLAYERS)
+        self.lobby = Lobby(capacity=capacity, reserve_host=reserve_host)
+        self.host_token = (
+            host_token or (secrets.token_hex(8) if reserve_host else None)
         )
+        if len(players) < MIN_PLAYERS:
+            # 单人调试房没有「全员准备」可言，直接视为已开局。
+            self.lobby.started = True
 
         self._listener = None
         self._accept_thread = None
@@ -137,15 +150,17 @@ class Server:
             with self._state_lock:
                 seat = None
                 full = len(self._clients) >= self.max_clients
+                reason = "房间已满，无法加入"
                 if not full:
                     try:
                         seat = self.lobby.join(conn)
-                    except LobbyError:
+                    except LobbyError as exc:
                         full = True
+                        reason = str(exc)
                     else:
                         self._clients.append(conn)
             if full:
-                self._reject(conn)
+                self._reject(conn, reason)
                 continue
 
             threading.Thread(
@@ -187,6 +202,9 @@ class Server:
         if kind == START:
             self._handle_start(conn)
             return
+        if kind == CLAIM_HOST:
+            self._handle_claim(conn, message)
+            return
         if kind != INTENT:
             self._send(
                 conn,
@@ -199,6 +217,9 @@ class Server:
             return
 
         with self._turn_lock:
+            if self.require_start and not self.lobby.started:
+                self._send(conn, {"type": ERROR, "message": "对局尚未开始"})
+                return
             if self.lobby.seat_of(conn) != self.session.current_seat:
                 # 意图隔离：只有当前回合座位的连接能结算，且不改任何状态。
                 self._send(conn, {"type": ERROR, "message": "不是你的回合"})
@@ -217,6 +238,8 @@ class Server:
         with self._state_lock:
             if self.lobby.seat_of(conn) is None:
                 error = "未加入房间"
+            elif self.lobby.started:
+                error = "对局已开始"
             else:
                 self.lobby.set_ready(conn, bool(message.get("ready", True)))
         if error is not None:
@@ -230,6 +253,12 @@ class Server:
         with self._state_lock:
             if self.lobby.seat_of(conn) != HOST_SEAT:
                 error = "只有 Host 可以开局"
+            elif self.lobby.player_count != len(getattr(self.session, "players", [])):
+                error = (
+                    "人数与对局角色不一致："
+                    f"房间 {self.lobby.player_count} 人，"
+                    f"角色 {len(getattr(self.session, 'players', []))} 人"
+                )
             else:
                 try:
                     seats = self.lobby.start()
@@ -245,6 +274,29 @@ class Server:
                 "message": "对局开始",
             }
         )
+
+    def _handle_claim(self, conn, message):
+        """开房者用令牌认领预留的 Host 座位（seat 1）。"""
+        error = None
+        token = message.get("token")
+        if self.host_token is None:
+            error = "该房间未预留 Host 座位"
+        elif not isinstance(token, str) or not secrets.compare_digest(
+            token.encode("utf-8"), self.host_token.encode("utf-8")
+        ):
+            error = "无效的 Host 令牌"
+        else:
+            with self._state_lock:
+                try:
+                    self.lobby.claim_host(conn)
+                except LobbyError as exc:
+                    error = str(exc)
+        if error is not None:
+            self._send(conn, {"type": ERROR, "message": error})
+            return
+        # 认领后补发带 Host seat 的欢迎快照，并让其他人看到 seat 1 已就位。
+        self._send_welcome(conn, HOST_SEAT)
+        self.broadcast(self._lobby_message(), exclude=conn)
 
     def _lobby_message(self):
         """当前大厅状态（座位占用与准备情况），广播给房间内所有客户端。"""
@@ -286,11 +338,9 @@ class Server:
         except OSError:
             self._drop(conn)
 
-    def _reject(self, conn):
+    def _reject(self, conn, message="房间已满，无法加入"):
         try:
-            conn.sendall(
-                protocol.encode_message({"type": ERROR, "message": "房间已满，无法加入"})
-            )
+            conn.sendall(protocol.encode_message({"type": ERROR, "message": message}))
         except OSError:
             pass
         finally:
