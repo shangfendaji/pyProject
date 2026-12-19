@@ -4,10 +4,12 @@
 不需要图形环境，也不需要第二台机器。
 """
 
+import io
 import queue
 import socket
 import threading
 import time
+from contextlib import redirect_stdout
 
 import pytest
 
@@ -212,3 +214,170 @@ def test_main_rejects_bad_join_address(capsys):
     assert main_module.main(["--join", "192.168.1.5:abc"]) == 1
 
     assert "无法解析加入地址" in capsys.readouterr().out
+
+
+# ---- main() 成功路径（issue #53）----
+
+
+class _StdoutLines(io.TextIOBase):
+    """把 print 的输出按行实时记进列表，便于在线程阻塞等输入时轮询。
+
+    收集发生在后台线程与本线程之间：CPython 下 ``list.extend`` 原子，因此不需
+    额外加锁。空行也照收，保证行数与 print 的实际输出一致（``print(end="")``
+    这类无换行输出不会被丢弃）。
+    """
+
+    def __init__(self, lines):
+        self._lines = lines
+
+    def write(self, text):
+        self._lines.extend(text.splitlines())
+        return len(text)
+
+
+class MainConsoleRun:
+    """用输入队列替换 ``_console_read``，在后台线程跑 ``main(argv)``。
+
+    ``--console`` 的 main 会阻塞在控制台读入，因此把读入换成队列；输出经
+    ``redirect_stdout`` 实时收进 ``lines``（Client / Server 自身不 print，
+    捕获是隔离的）。``code`` 为 main 返回码，线程结束后才有值。
+    """
+
+    def __init__(self):
+        self.inbox = queue.Queue()
+        self.lines = []
+        self.code = None
+        self.error = None
+        self.thread = None
+
+    def start(self, monkeypatch, argv):
+        monkeypatch.setattr(main_module, "_console_read", self.inbox.get)
+
+        def target():
+            try:
+                with redirect_stdout(_StdoutLines(self.lines)):
+                    self.code = main_module.main(argv)
+            except Exception as exc:  # 记录后由 stop() 的断言暴露原因
+                self.error = exc
+
+        self.thread = threading.Thread(target=target, daemon=True)
+        self.thread.start()
+        return self
+
+    def feed(self, *commands):
+        for command in commands:
+            self.inbox.put(command)
+
+    def mark(self):
+        return len(self.lines)
+
+    def wait_from(self, index, text, timeout=2.0):
+        return wait_until(
+            lambda: any(text in line for line in self.lines[index:]), timeout
+        )
+
+    def stop(self):
+        """投 quit 并等 main 退出；超时未退出直接失败，避免 code 为 None 的误读。"""
+        self.feed("quit")
+        self.thread.join(timeout=3)
+        if self.thread.is_alive():
+            self.feed("quit")
+            self.thread.join(timeout=3)
+        assert not self.thread.is_alive(), "main() 未在超时内退出"
+        return self.code
+
+
+def test_main_host_console_binds_all_interfaces_and_exits_cleanly(monkeypatch):
+    """`--host` 成功路径：开房、以 Host 身份加入、quit 正常退出，并绑 0.0.0.0。"""
+    recorded = {}
+    real_server = main_module.Server
+
+    class RecordingServer(real_server):
+        def __init__(self, *args, **kwargs):
+            recorded["host"] = kwargs.get("host")
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(main_module, "Server", RecordingServer)
+    run = MainConsoleRun().start(
+        monkeypatch, ["--host", "--port", "0", "--console"]
+    )
+    try:
+        assert run.wait_from(0, "房间已开启，端口")
+        assert run.wait_from(0, "已加入房间")
+        assert run.wait_from(0, "你的座位：seat 1")
+    finally:
+        code = run.stop()
+
+    assert run.error is None
+    assert code == 0
+    assert recorded["host"] == "0.0.0.0"
+
+
+def test_main_join_console_runs_prepare_commands_against_real_host(monkeypatch):
+    """`--join` 成功路径：连上真 Host 后 ready / unready / start 都能执行。"""
+    server = Server(
+        make_session(), port=0, require_start=True, reserve_host=True
+    ).start()
+    run = MainConsoleRun().start(
+        monkeypatch, ["--join", f"127.0.0.1:{server.port}", "--console"]
+    )
+    try:
+        assert run.wait_from(0, "已加入房间")
+        assert run.wait_from(0, "联机指令：ready")
+
+        index = run.mark()
+        run.feed("ready")
+        assert run.wait_from(index, "seat 2：已准备")
+
+        index = run.mark()
+        run.feed("unready")
+        assert run.wait_from(index, "seat 2：未准备")
+
+        index = run.mark()
+        run.feed("start")
+        assert run.wait_from(index, "只有 Host 可以开局")
+    finally:
+        code = run.stop()
+        server.stop()
+
+    assert run.error is None
+    assert code == 0
+
+
+def test_main_host_console_start_reaches_started(monkeypatch):
+    """Host 在控制台发 start 成功开局：另一客户端准备后 Host 收到「对局开始」。
+
+    加入者用真实 ``Client`` 而不是第二个 ``main()``：``redirect_stdout`` 是进程级
+    的，两个 main 线程同时捕获会互相覆盖，所以只有 Host 走完整入口。
+    """
+    recorded = {}
+    real_server = main_module.Server
+
+    class RecordingServer(real_server):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            recorded["server"] = self
+
+    monkeypatch.setattr(main_module, "Server", RecordingServer)
+    run = MainConsoleRun().start(
+        monkeypatch, ["--host", "--port", "0", "--console"]
+    )
+    guest = None
+    try:
+        assert run.wait_from(0, "房间已开启，端口")
+        guest = Client("127.0.0.1", recorded["server"].port)
+        guest.connect()
+        guest.send_ready()
+        # Host 侧看到两人都已准备（can_start）后才发 start。
+        assert run.wait_from(0, "seat 2：已准备"), "\n".join(run.lines)
+
+        index = run.mark()
+        run.feed("start")
+        assert run.wait_from(index, "对局开始")
+    finally:
+        code = run.stop()
+        if guest is not None:
+            guest.close()
+
+    assert run.error is None
+    assert code == 0
