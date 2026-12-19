@@ -216,8 +216,14 @@ def click_event(rect):
     )
 
 
-def key_event(key):
-    return pygame.event.Event(pygame.KEYDOWN, key=key)
+def key_event(key, text=""):
+    """KEYDOWN 事件；``text`` 对应 pygame 的 ``event.unicode``（输入字符）。"""
+    return pygame.event.Event(pygame.KEYDOWN, key=key, unicode=text)
+
+
+def type_events(text):
+    """把一段地址 / 端口文本拆成 KEYDOWN 事件（按键位无关，只看 unicode）。"""
+    return [key_event(pygame.K_UNKNOWN, char) for char in text]
 
 
 def test_run_menu_single_flow_returns_action():
@@ -262,8 +268,47 @@ def test_run_menu_join_flow_uses_keyboard_input():
         [
             [
                 click_event(menu_module.button_rects()[menu_module.SCREEN_JOIN]),
-                key_event(pygame.K_1),
-                key_event(pygame.K_RETURN),
+                key_event(pygame.K_1, "1"),
+                key_event(pygame.K_RETURN, "\r"),
+            ]
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(
+        menu_module.ACTION_JOIN, host="1", port=menu_module.DEFAULT_PORT
+    )
+
+
+def test_run_menu_join_flow_accepts_colon_in_address():
+    # Shift+; 的 unicode 是 ":"，物理键名仍是 K_SEMICOLON：必须按 unicode 取字符。
+    pump = scripted_pump(
+        [
+            [
+                click_event(menu_module.button_rects()[menu_module.SCREEN_JOIN]),
+                *type_events("192.168.1.5:8765"),
+                key_event(pygame.K_RETURN, "\r"),
+            ]
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(
+        menu_module.ACTION_JOIN, host="192.168.1.5", port=8765
+    )
+
+
+def test_run_menu_ignores_non_ascii_and_multichar_keys():
+    pump = scripted_pump(
+        [
+            [
+                click_event(menu_module.button_rects()[menu_module.SCREEN_JOIN]),
+                key_event(pygame.K_UNKNOWN, "中"),  # 非 ASCII：忽略
+                key_event(pygame.K_KP1, "[1]"),  # 小键盘键名多字符：忽略
+                key_event(pygame.K_1, "1"),
+                key_event(pygame.K_RETURN, "\r"),
             ]
         ]
     )

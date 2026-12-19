@@ -579,16 +579,43 @@ def _handle_menu_event(pygame, menu, event):
     if event.type == pygame.QUIT:
         return _MENU_QUIT
     if event.type == pygame.KEYDOWN:
-        if event.key == pygame.K_ESCAPE and menu.screen == menu_module.SCREEN_MENU:
+        key = _menu_key_text(pygame, event)
+        if key is None:
+            return None
+        if key == "escape" and menu.screen == menu_module.SCREEN_MENU:
             return _MENU_QUIT
-        return menu_module.handle_key(pygame.key.name(event.key), menu)
+        return menu_module.handle_key(key, menu)
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
         return menu_module.handle_click(event.pos, menu)
     return None
 
 
+def _menu_key_text(pygame, event):
+    """KEYDOWN → 菜单按键名 / 单字符；无法当作输入时返回 None。
+
+    普通字符取 ``event.unicode`` 而不是 ``pygame.key.name(event.key)``：后者
+    只给物理键位名，丢掉 Shift 信息（Shift+; 仍得到 ``';'``），地址里的冒号
+    会输不进去；小键盘数字还会变成 ``'[1]'`` 这样的多字符键名。
+    """
+    if event.key == pygame.K_ESCAPE:
+        return "escape"
+    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+        return "enter"
+    if event.key == pygame.K_BACKSPACE:
+        return "backspace"
+    char = getattr(event, "unicode", "")
+    if len(char) == 1 and char.isascii() and char.isprintable() and not char.isspace():
+        return char
+    return None
+
+
 def launch_action(action, chapter=DEFAULT_CHAPTER):
-    """把主菜单决定接到既有开局流程，与命令行共用同一套入口。"""
+    """把主菜单决定接到既有开局流程，与命令行共用同一套入口。
+
+    图形模式暂未提供准备 / 开局按钮：开房沿用 ``host_game`` 的
+    ``require_start``，进房后在对局开始前的意图会被 Host 拒绝；ready / start
+    的界面入口由 #42（端到端联机准备流程）跟踪，不属入口接线的范围。
+    """
     if action.kind == menu_module.ACTION_SINGLE:
         chapter_map = board.load_map(chapter)
         session = build_local_session(chapter, action.players, chapter_map=chapter_map)
