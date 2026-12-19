@@ -161,6 +161,10 @@ class EventEngine:
           - {"name": "敌种名", "position": [x, y]}（dict），其中 position 必须是 2 个整数
         越界/阻挡地形不在 event.py 校验，由消费侧摆放逻辑结算。
         """
+        if not isinstance(raw_spawn, list):
+            raise TypeError(
+                f"spawn 必须是 list，得到 {type(raw_spawn).__name__}: {raw_spawn!r}"
+            )
         normalized: list[Any] = []
         for item in raw_spawn:
             if isinstance(item, str):
