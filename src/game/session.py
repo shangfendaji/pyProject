@@ -615,4 +615,5 @@ class GameSession:
             "max_hp": player.max_hp,
             "move_points": self.move_points.get(player.seat, 0),
             "downed": player.down,
+            "range": int(player.weapon_range),
         }

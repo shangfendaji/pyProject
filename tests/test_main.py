@@ -394,3 +394,61 @@ def test_main_menu_closed_without_choice_exits_cleanly(monkeypatch):
     )
 
     assert main_module.main([]) == 0
+
+
+# ---- v1.1：大厅 ready / start 顶层消息接线（issue #47）----
+
+
+class RecordingClient:
+    def __init__(self, *args, **kwargs):
+        self.intents = []
+        self.prepare_flags = []
+        self.starts = 0
+
+    def connect(self, claim_token=None):
+        pass
+
+    def send_intent(self, intent):
+        self.intents.append(intent)
+
+    def send_ready(self, ready=True):
+        self.prepare_flags.append(ready)
+
+    def send_start(self):
+        self.starts += 1
+
+    def close(self):
+        pass
+
+
+def test_remote_dispatch_sends_prepare_and_start_as_top_level_messages():
+    controller = main_module.RemoteController(board.load_map("chapter1"))
+    client = RecordingClient()
+    controller.client = client
+
+    controller.dispatch({"type": "ready", "ready": True})
+    controller.dispatch({"type": "ready", "ready": False})
+    controller.dispatch({"type": "start"})
+    controller.dispatch({"type": "action", "action": "end_turn"})
+
+    assert client.prepare_flags == [True, False]
+    assert client.starts == 1
+    assert client.intents == [{"type": "action", "action": "end_turn"}]
+
+
+def test_remote_on_started_marks_lobby_started_and_keeps_seat():
+    controller = main_module.RemoteController(board.load_map("chapter1"))
+    controller.seat = 2
+    controller.lobby_view = {
+        "type": "lobby",
+        "capacity": 2,
+        "started": False,
+        "can_start": True,
+        "seats": [{"seat": 1, "occupied": True, "ready": True}],
+    }
+
+    controller.on_broadcast({"type": "started", "seats": [1, 2]})
+
+    assert controller.lobby_view["started"] is True
+    assert controller.seat == 2
+    assert controller.notice == "对局开始"

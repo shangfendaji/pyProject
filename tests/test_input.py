@@ -267,6 +267,66 @@ def test_explore_end_turn_intent_works_with_real_session():
     assert game_session.current_seat == 2
 
 
+def test_click_enemy_row_and_map_tile_apply_same_reachability():
+    chapter_map = load_map("chapter1")
+    view = combat_view(
+        player_range=1,
+        enemies=[
+            {
+                "index": 0,
+                "name": "射手",
+                "hp": 6,
+                "max_hp": 6,
+                "boss": False,
+                "down": False,
+                "pos": [3, 0],
+                "range": 3,
+                "move_points": 3,
+            }
+        ],
+    )
+    layout = render.layout_for_view(chapter_map, view)
+    row = render.enemy_row_rect(0, layout)
+
+    panel_intent = input_module.handle_click(
+        (row[0] + 80, row[1] + row[3] // 2), view, chapter_map, layout=layout
+    )
+    map_intent = input_module.handle_click(
+        tile_center(layout, 3, 0), view, chapter_map, layout=layout
+    )
+
+    assert panel_intent is None
+    assert map_intent is None
+
+
+def test_click_down_enemy_row_returns_none():
+    chapter_map = load_map("chapter1")
+    view = combat_view(
+        enemies=[
+            {
+                "index": 0,
+                "name": "杂兵",
+                "hp": 0,
+                "max_hp": 8,
+                "boss": False,
+                "down": True,
+                "pos": [1, 0],
+                "range": 1,
+                "move_points": 0,
+            }
+        ]
+    )
+    layout = render.layout_for_view(chapter_map, view)
+    row = render.enemy_row_rect(0, layout)
+
+    assert (
+        input_module.handle_click(
+            (row[0] + 80, row[1] + row[3] // 2), view, chapter_map, layout=layout
+        )
+        is None
+    )
+
+
 def test_combat_attack_and_heal_intents_work_with_real_session():
     import random
 
@@ -314,3 +374,206 @@ def test_welcome_snapshot_from_online_style_session_works():
     chapter_map = load_map(view["chapter"])
 
     assert input_module.handle_key("down", view, chapter_map) is not None
+
+
+# ---- v1.1：your_seat 门控 / 地图敌人格点击 / 大厅交互（issue #47）----
+
+
+def combat_view(current_seat=1, player_pos=(0, 0), player_range=1, enemies=None):
+    return {
+        "type": "broadcast",
+        "chapter": "chapter1",
+        "phase": session.PHASE_COMBAT,
+        "side": session.SIDE_PLAYERS,
+        "current_seat": current_seat,
+        "outcome": None,
+        "players": [
+            {
+                "seat": 1,
+                "name": "玩家1",
+                "pos": list(player_pos),
+                "hp": 24,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+                "range": player_range,
+            },
+            {
+                "seat": 2,
+                "name": "玩家2",
+                "pos": [1, 0],
+                "hp": 20,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+                "range": 1,
+            },
+        ],
+        "enemies": enemies or [
+            {
+                "index": 0,
+                "name": "杂兵",
+                "hp": 8,
+                "max_hp": 8,
+                "boss": False,
+                "down": False,
+                "pos": [1, 0],
+                "range": 1,
+                "move_points": 3,
+            }
+        ],
+        "log": [],
+    }
+
+
+def test_click_enemy_tile_on_map_matches_panel_attack():
+    chapter_map = load_map("chapter1")
+    view = combat_view()
+    layout = render.layout_for_view(chapter_map, view)
+
+    map_intent = input_module.handle_click(
+        tile_center(layout, 1, 0), view, chapter_map, layout=layout
+    )
+    panel_row = render.enemy_row_rect(0, layout)
+    panel_intent = input_module.handle_click(
+        (panel_row[0] + 80, panel_row[1] + panel_row[3] // 2),
+        view,
+        chapter_map,
+        layout=layout,
+    )
+
+    assert map_intent == {"type": "action", "action": "attack", "target": 0}
+    assert map_intent == panel_intent
+
+
+def test_click_unreachable_enemy_tile_returns_none():
+    chapter_map = load_map("chapter1")
+    view = combat_view(
+        player_range=1,
+        enemies=[
+            {
+                "index": 0,
+                "name": "射手",
+                "hp": 6,
+                "max_hp": 6,
+                "boss": False,
+                "down": False,
+                "pos": [3, 0],
+                "range": 3,
+                "move_points": 3,
+            }
+        ],
+    )
+    layout = render.layout_for_view(chapter_map, view)
+
+    assert (
+        input_module.handle_click(
+            tile_center(layout, 3, 0), view, chapter_map, layout=layout
+        )
+        is None
+    )
+
+
+def test_click_blocked_line_of_sight_enemy_tile_returns_none():
+    chapter_map = load_map("chapter1")
+    # (2,0)、(3,0) 是阻挡地形，玩家 (0,0) 与敌人 (5,0) 之间没有视线。
+    view = combat_view(
+        player_range=5,
+        enemies=[
+            {
+                "index": 0,
+                "name": "射手",
+                "hp": 6,
+                "max_hp": 6,
+                "boss": False,
+                "down": False,
+                "pos": [5, 0],
+                "range": 3,
+                "move_points": 3,
+            }
+        ],
+    )
+    layout = render.layout_for_view(chapter_map, view)
+
+    assert (
+        input_module.handle_click(
+            tile_center(layout, 5, 0), view, chapter_map, layout=layout
+        )
+        is None
+    )
+
+
+def test_your_seat_blocks_intents_when_not_current_seat():
+    chapter_map = load_map("chapter1")
+    view = combat_view(current_seat=1)
+    layout = render.layout_for_view(chapter_map, view)
+
+    assert (
+        input_module.handle_click(
+            tile_center(layout, 1, 0), view, chapter_map, layout=layout, your_seat=2
+        )
+        is None
+    )
+    assert (
+        input_module.handle_key("enter", view, chapter_map, your_seat=2) is None
+    )
+    # 当前 seat 自己的输入不受影响。
+    assert (
+        input_module.handle_key("enter", view, chapter_map, your_seat=1)
+        == {"type": "end_turn"}
+    )
+
+
+def test_lobby_prepare_click_toggles_prepare_state_for_non_host():
+    lobby = {
+        "type": "lobby",
+        "capacity": 2,
+        "started": False,
+        "can_start": False,
+        "seats": [
+            {"seat": 1, "occupied": True, "ready": True},
+            {"seat": 2, "occupied": True, "ready": False},
+        ],
+    }
+    layout = render.make_lobby_layout(2)
+    click = (
+        layout.prepare_rect[0] + layout.prepare_rect[2] // 2,
+        layout.prepare_rect[1] + layout.prepare_rect[3] // 2,
+    )
+
+    assert input_module.handle_lobby_click(
+        click, lobby, layout=layout, your_seat=2
+    ) == {"type": "ready", "ready": True}
+    # Host 始终准备，不能取消。
+    assert input_module.handle_lobby_click(
+        click, lobby, layout=layout, your_seat=1
+    ) is None
+
+
+def test_lobby_host_start_requires_can_start_and_host_seat():
+    lobby = {
+        "type": "lobby",
+        "capacity": 2,
+        "started": False,
+        "can_start": True,
+        "seats": [
+            {"seat": 1, "occupied": True, "ready": True},
+            {"seat": 2, "occupied": True, "ready": True},
+        ],
+    }
+    layout = render.make_lobby_layout(2)
+    start = (
+        layout.start_rect[0] + layout.start_rect[2] // 2,
+        layout.start_rect[1] + layout.start_rect[3] // 2,
+    )
+
+    assert input_module.handle_lobby_click(
+        start, lobby, layout=layout, your_seat=1
+    ) == {"type": "start"}
+    assert input_module.handle_lobby_click(
+        start, lobby, layout=layout, your_seat=2
+    ) is None
+    lobby["can_start"] = False
+    assert input_module.handle_lobby_click(
+        start, lobby, layout=layout, your_seat=1
+    ) is None
