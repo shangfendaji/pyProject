@@ -306,13 +306,30 @@ def test_boss_fixed_position_malformed_is_rejected(position):
         start_encounter(cells, [hero], [{"name": "Boss", "position": position}])
 
 
-def test_ordinary_enemy_cannot_request_a_fixed_position():
+def test_ordinary_enemy_without_position_object_is_equivalent_to_a_name():
+    cells = grid(5, 5)
+    hero = player(seat=1, x=2, y=2)
+
+    session, opening = start_encounter(
+        cells, [hero], [{"name": "杂兵"}, {"name": "射手"}, {"name": "Boss"}]
+    )
+
+    assert opening["phase"] == PHASE_COMBAT
+    assert [(e.name, e.x, e.y) for e in session.enemies] == [
+        ("杂兵", 2, 1),
+        ("射手", 3, 2),
+        ("Boss", 2, 3),
+    ]
+
+
+@pytest.mark.parametrize("position", [[1, 0], None])
+def test_ordinary_enemy_cannot_request_a_fixed_position(position):
     cells = grid(5, 5)
     hero = player(seat=1, x=0, y=0)
 
-    for entry in ({"name": "射手", "position": [1, 0]}, {"name": "射手"}):
-        with pytest.raises(SessionError, match="普通敌人只能使用字符串出场"):
-            start_encounter(dict(cells), [hero], [entry])
+    with pytest.raises(SessionError, match="只有 Boss 可以指定出场坐标"):
+        start_encounter(cells, [hero], [{"name": "射手", "position": position}])
+    assert hero.hp == hero.max_hp
 
 
 def test_unknown_enemy_name_is_rejected():
@@ -619,7 +636,7 @@ def test_downed_player_still_occupies_cell_and_blocks_enemy_pathing():
     result = session.step({"type": "end_turn"})
 
     assert downed.down is True and downed.hp == 0
-    assert (goblin.x, goblin.y) == (0, 0)  # 不能穿过倒地者所在的(1,0)
+    assert (goblin.x, goblin.y) == (0, 0)  # 不能越过倒地者所在的(1,0)
     assert goblin.move_points == 3
     assert alive.hp == alive.max_hp == 24
     assert rng.calls == []  # 没有相邻存活玩家，不攻击也不掷骰
@@ -674,9 +691,144 @@ def test_game_session_binds_cells_and_rejects_attack_outside_weapon_range():
     assert resolver.cells is session.cells
     boss = session.enemies[0]
     assert (boss.x, boss.y) == (3, 0)
-    with pytest.raises(CombatError, match="不在射程内"):
+    before = session.snapshot()
+    with pytest.raises(SessionError, match="不在射程内"):
         session.step({"type": "action", "action": "attack", "target": 0})
 
-    # 非法攻击在掷骰/结算/换人之前被拒；Boss 本体与当前玩家未改变。
+    # 射程拒绝是回合级非法操作：不泄漏 CombatError，不掷骰/结算/换人/写日志。
+    assert session.snapshot() == before
     assert boss.hp == 40 and rng.calls == []
     assert session.phase == PHASE_COMBAT and session.current_seat == hero.seat
+
+
+def test_game_session_rejects_attack_with_blocked_line_of_sight_as_session_error():
+    cells = grid(5, 2)
+    block(cells, (1, 0))
+    ranger = player(seat=1, x=0, y=0, role="游侠", weapon="长弓")
+    target = enemy("射手", 2, 0)
+    rng = ScriptedRng()
+    session = combat_session(cells, [ranger], [target], CombatResolver(rng))
+    before = session.snapshot()
+
+    with pytest.raises(SessionError, match="视线被阻挡"):
+        session.step({"type": "action", "action": "attack", "target": 0})
+
+    assert session.snapshot() == before
+    assert target.hp == 6 and rng.calls == []
+
+# ---- 探索占格与非对称越过 ----
+
+
+def test_explore_crossing_an_enemy_cell_costs_two_move_points():
+    cells = grid(4, 1)
+    hero = player(seat=1, x=0, y=0, weapon="长剑")
+    blocker = enemy("杂兵", 1, 0)
+    session = GameSession("chapter1", cells, [hero])
+    session.enemies = [blocker]
+
+    result = session.step({"type": "move", "path": [[1, 0], [2, 0]]})
+
+    assert (hero.x, hero.y) == (2, 0)
+    assert session.move_points[hero.seat] == 0  # 3 - 进入敌人格 2 - 普通格 1
+    assert (blocker.x, blocker.y) == (1, 0)
+    assert result["players"][0]["pos"] == [2, 0]
+    assert session.phase == PHASE_EXPLORE
+
+
+def test_enemy_cell_costs_two_even_when_its_terrain_is_difficult():
+    cells = grid(4, 1)
+    cells[(1, 0)] = Cell(terrain=DIFFICULT)
+    hero = player(seat=1, x=0, y=0, weapon="长剑")
+    blocker = enemy("杂兵", 1, 0)
+    session = GameSession("chapter1", cells, [hero])
+    session.enemies = [blocker]
+
+    session.step({"type": "move", "path": [[1, 0], [2, 0]]})
+
+    assert (hero.x, hero.y) == (2, 0)
+    assert session.move_points[hero.seat] == 0  # 敌人格固定 2，不叠加困难地形
+
+
+@pytest.mark.parametrize(
+    ("teammate_terrain", "remaining_move_points"),
+    [(config.TERRAIN_PASSABLE, 1), (DIFFICULT, 0)],
+)
+def test_explore_crossing_a_teammate_cell_pays_that_cells_terrain_cost(
+    teammate_terrain, remaining_move_points
+):
+    cells = grid(4, 1)
+    cells[(1, 0)] = Cell(terrain=teammate_terrain)
+    hero = player(seat=1, x=0, y=0, weapon="长剑")
+    ally = player(seat=2, x=1, y=0, weapon="长剑")
+    session = GameSession("chapter1", cells, [hero, ally])
+
+    session.step({"type": "move", "path": [[1, 0], [2, 0]]})
+
+    assert (hero.x, hero.y) == (2, 0)
+    assert (ally.x, ally.y) == (1, 0)
+    assert session.move_points[hero.seat] == remaining_move_points
+
+
+@pytest.mark.parametrize("occupant", ["enemy", "ally"])
+def test_explore_cannot_end_a_move_on_an_occupied_cell(occupant):
+    cells = grid(3, 1)
+    hero = player(seat=1, x=0, y=0, weapon="长剑")
+    if occupant == "enemy":
+        # 敌人不在路径中间，而在整段路径的终点；验证先验后动、不会先走到 (1,0)。
+        session = GameSession("chapter1", cells, [hero])
+        session.enemies = [enemy("杂兵", 2, 0)]
+        path = [[1, 0], [2, 0]]
+    else:
+        ally = player(seat=2, x=1, y=0, weapon="长剑")
+        session = GameSession("chapter1", cells, [hero, ally])
+        path = [[1, 0]]
+    before = session.snapshot()
+
+    with pytest.raises(SessionError, match="目标格已被占据"):
+        session.step({"type": "move", "path": path})
+
+    assert (hero.x, hero.y) == (0, 0)
+    assert session.move_points[hero.seat] == hero.move
+    assert session.snapshot() == before
+
+
+# ---- 敌人回合：绕过占格与射程/视线正例 ----
+
+
+def test_enemy_turn_detours_around_a_downed_player_to_approach_another():
+    cells = grid(4, 2)
+    downed = player(seat=1, x=1, y=0, hp=1)
+    downed.take_damage(1)
+    alive = player(seat=2, x=2, y=1, weapon="长剑")
+    goblin = enemy("杂兵", 0, 0, move_points=99)
+    resolver = RecordingResolver()
+    session = combat_session(cells, [downed, alive], [goblin], resolver)
+
+    result = session.step({"type": "end_turn"})
+
+    # 直线上的倒地玩家仍占格；BFS 绕行 (0,1)→(1,1)，停在另一名玩家旁边。
+    assert (goblin.x, goblin.y) == (1, 1)
+    assert goblin.move_points == 1
+    assert (downed.x, downed.y) == (1, 0) and (alive.x, alive.y) == (2, 1)
+    assert [action for action, _, _ in resolver.calls] == ["enemy_turn"]
+    assert any("移动到 (1, 1)" in line for line in result["log"])
+    assert result["current_seat"] == alive.seat
+
+
+def test_archer_in_range_with_clear_line_of_sight_attacks_in_enemy_round():
+    cells = grid(4, 1)
+    hero = player(seat=1, x=3, y=0)
+    archer = enemy("射手", 0, 0, move_points=99)
+    rng = ScriptedRng([15, 4])
+    session = combat_session(cells, [hero], [archer], CombatResolver(rng))
+
+    result = session.step({"type": "end_turn"})
+
+    # 距离 3 在射手射程内且视线通畅：原地攻击，15+2≥16 命中，d6=4 扣血。
+    assert (archer.x, archer.y) == (0, 0)
+    assert archer.move_points == 3
+    assert hero.hp == hero.max_hp - 4 == 20
+    assert rng.calls == [(1, 20), (1, 6)]
+    assert any("命中" in line for line in result["log"])
+    assert not any("移动到" in line for line in result["log"])
+    assert result["current_seat"] == hero.seat

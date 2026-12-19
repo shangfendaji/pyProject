@@ -11,6 +11,7 @@ from game import main as main_module
 from game import menu as menu_module
 from game import session as session_module
 from game.character import PlayerCharacter
+from game.combat import CombatResolver
 from game.event import EventResult
 from game.session import GameSession
 
@@ -268,6 +269,34 @@ def test_main_reports_board_error_for_unknown_chapter(capsys):
     assert main_module.main(["--single", "--chapter", "chapter404"]) == 1
 
     assert "无法启动对局" in capsys.readouterr().out
+
+
+def test_local_controller_reports_out_of_range_attack_as_illegal_notice():
+    cells = make_cells(5, 1)
+    hero = PlayerCharacter("玩家1", "战士", 1, weapon="长剑", x=0, y=0)
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[hero],
+        resolver=CombatResolver(),
+    )
+    session.phase = session_module.PHASE_COMBAT
+    session.active_side = session_module.SIDE_PLAYERS
+    session.current_seat = hero.seat
+    session.move_points.clear()
+    session.enemies = [
+        session_module.EnemyState("射手", 6, 6, x=4, y=0, move_points=3)
+    ]
+    controller = main_module.LocalController(session, {})
+    before = controller.view
+
+    controller.dispatch({"type": "action", "action": "attack", "target": 0})
+
+    assert controller.notice.startswith("非法操作：")
+    assert "不在射程内" in controller.notice
+    assert controller.view is before
+    assert controller.view["current_seat"] == hero.seat
+    assert controller.view["enemies"][0]["hp"] == 6
 
 
 # ---- 主菜单入口接线（issue #41）----

@@ -83,7 +83,7 @@ def test_pathfind_never_uses_blocked_diagonal_shortcut():
 
     path = pathfind(cells, (0, 0), (2, 2))
 
-    assert path is not None and len(path) == 5  # 4 条边绕行；不能穿阻挡对角
+    assert path is not None and len(path) == 5  # 4 条边绕行；阻挡格两侧的对角捷径不可通过
     assert (1, 1) not in path
     assert_path_is_walkable(path, cells)
 
