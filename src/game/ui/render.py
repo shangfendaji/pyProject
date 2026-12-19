@@ -318,11 +318,40 @@ def render(canvas, view, chapter_map, *, layout=None) -> Layout:
 
 
 def render_notice(canvas, text, *, layout=None, title=None):
-    """在画布上画错误 / 断线提示（联机入口用）。"""
+    """在画布上画错误 / 断线提示（联机入口用）。
+
+    给了 layout 时从地图原点（窗口内容区左上）开始画，否则用默认边距。
+    """
     canvas.clear(BACKGROUND)
+    x, y = (layout.map_x, layout.map_y) if layout is not None else (24, 24)
     if title:
-        canvas.text(24, 24, title, TEXT_COLOR, size=22)
-    canvas.text(24, 60 if title else 24, text, DANGER, size=16)
+        canvas.text(x, y, title, TEXT_COLOR, size=22)
+        y += 36
+    canvas.text(x, y, text, DANGER, size=16)
+
+
+# 中文字形回退顺序：Windows 常见字体在前，再补 Linux / macOS 常见 CJK 字体。
+FONT_CANDIDATES = (
+    "Microsoft YaHei",
+    "SimHei",
+    "SimSun",
+    "Noto Sans CJK SC",
+    "WenQuanYi Zen Hei",
+    "PingFang SC",
+    "Arial Unicode MS",
+)
+
+
+def load_font(pygame, size):
+    """按候选列表找第一个可用的中文字体；找不到才退回 pygame 默认字体。"""
+    for name in FONT_CANDIDATES:
+        try:
+            path = pygame.font.match_font(name)
+        except Exception:
+            path = None
+        if path:
+            return pygame.font.Font(path, size)
+    return pygame.font.Font(None, size)
 
 
 class PygameCanvas:
@@ -336,15 +365,8 @@ class PygameCanvas:
         self._fonts: dict[int, object] = {}
 
     def _get_font(self, size):
-        pygame = self._pygame
         if size not in self._fonts:
-            try:
-                font = pygame.font.SysFont(
-                    "Microsoft YaHei", size, bold=False
-                )
-            except Exception:
-                font = pygame.font.Font(None, size)
-            self._fonts[size] = font
+            self._fonts[size] = load_font(self._pygame, size)
         return self._fonts[size]
 
     def clear(self, color):

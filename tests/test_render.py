@@ -153,6 +153,66 @@ def test_render_notice_shows_text_and_title():
     assert "连接提示" in texts
 
 
+def test_render_notice_uses_given_layout_origin():
+    chapter_map = load_map("chapter1")
+    layout = render.make_layout(chapter_map)
+    canvas = RecordingCanvas()
+
+    render.render_notice(canvas, "房间已满", layout=layout, title="提示")
+
+    assert canvas.texts[0][1:] == (layout.map_x, layout.map_y, 22)
+    assert canvas.texts[1][1:] == (layout.map_x, layout.map_y + 36, 16)
+
+
+def test_load_font_picks_first_available_cjk_candidate():
+    class FakeFont:
+        def __init__(self, path, size):
+            self.path = path
+            self.size = size
+
+    class FakePyFont:
+        @staticmethod
+        def match_font(name):
+            return "C:/fonts/simhei.ttf" if name == "SimHei" else None
+
+        @staticmethod
+        def Font(path, size):
+            return FakeFont(path, size)
+
+    class FakePy:
+        font = FakePyFont
+
+    font = render.load_font(FakePy, 16)
+
+    assert isinstance(font, FakeFont)
+    assert font.path == "C:/fonts/simhei.ttf"
+    assert font.size == 16
+
+
+def test_load_font_falls_back_to_default_when_no_candidate():
+    class FakeFont:
+        def __init__(self, path, size):
+            self.path = path
+            self.size = size
+
+    class FakePyFont:
+        @staticmethod
+        def match_font(name):
+            return None
+
+        @staticmethod
+        def Font(path, size):
+            return FakeFont(path, size)
+
+    class FakePy:
+        font = FakePyFont
+
+    font = render.load_font(FakePy, 16)
+
+    assert font.path is None
+    assert font.size == 16
+
+
 def test_enemy_row_rects_are_stacked_inside_panel():
     layout = render.make_layout(load_map("chapter1"))
 
