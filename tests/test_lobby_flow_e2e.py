@@ -79,6 +79,19 @@ def center(rect):
     return x + w // 2, y + h // 2
 
 
+def lobby_layout_of(lobby):
+    """大厅按钮布局：与 render_lobby 内部用同一套尺寸。"""
+    return ui_render.make_lobby_layout(ui_render.lobby_capacity(lobby))
+
+
+def click_lobby(control, rect):
+    """经图形入口的 handle_lobby_click 点 control 大厅里的按钮，返回意图。"""
+    lobby = control.lobby_view
+    return ui_input.handle_lobby_click(
+        center(rect), lobby, layout=lobby_layout_of(lobby), your_seat=control.seat
+    )
+
+
 def connect(server, recorder, claim_token=None):
     client = Client(
         "127.0.0.1", server.port, on_broadcast=recorder.on_broadcast
@@ -225,62 +238,52 @@ def test_seat_frees_when_player_leaves_lobby_and_host_ends_game():
 
 
 def test_ui_buttons_walk_real_room_from_lobby_to_started():
-    """大厅按钮经图形入口直达真实 Host：准备、拒绝开局、全员准备后开局。"""
-    server = Server(
-        make_session(), port=0, require_start=True, reserve_host=True
-    ).start()
-    controls = [
-        main_module.RemoteController(board.load_map("chapter1")) for _ in range(3)
-    ]
-    host, second, third = controls
+    """大厅按钮经图形入口直达真实 Host：准备、拒绝开局、全员准备后开局。
+
+    这里只用到图形入口的 ``handle_lobby_click``（按钮语义）；事件循环那一段
+    （``run_ui`` → ``_handle_lobby_event``）由 ``test_main_ui.py`` 的假客户端覆盖。
+    未准备时开始按钮是灰色的，点击不产生意图——「置灰即拒绝」是 #47 规格的既定行为，
+    服务端的「还有玩家未准备」提示只在绕过置灰强行发 start 时出现。
+    """
+    server = None
+    controls = []
     try:
+        server = Server(
+            make_session(), port=0, require_start=True, reserve_host=True
+        ).start()
+        controls = [
+            main_module.RemoteController(board.load_map("chapter1")) for _ in range(3)
+        ]
+        host, second, third = controls
+
         host.connect(("127.0.0.1", server.port), claim_token=server.host_token)
         assert wait_for(lambda: host.seat == 1 and host.lobby_view is not None)
         second.connect(("127.0.0.1", server.port))
+        assert wait_for(lambda: second.seat == 2 and second.lobby_view is not None)
         third.connect(("127.0.0.1", server.port))
+        assert wait_for(lambda: third.seat == 3 and third.lobby_view is not None)
         assert wait_for(
             lambda: host.lobby_view["capacity"] == 3
-            and len(host.lobby_view["seats"]) == 3
             and all(seat["occupied"] for seat in host.lobby_view["seats"])
         )
 
-        # 有人未准备：按钮禁用（不产生意图），强行发 start 会被 Host 拒绝并提示。
-        lobby = host.lobby_view
-        layout = ui_render.make_lobby_layout(ui_render.lobby_capacity(lobby))
-        assert (
-            ui_input.handle_lobby_click(
-                center(layout.start_rect), lobby, layout=layout, your_seat=host.seat
-            )
-            is None
-        )
+        # 有人未准备：开始按钮置灰、点击不产生意图；绕过置灰强行发 start 才被拒并提示。
+        assert click_lobby(host, lobby_layout_of(host.lobby_view).start_rect) is None
         host.dispatch({"type": "start"})
         assert wait_for(lambda: "还有玩家未准备" in host.notice)
         assert host.lobby_view["started"] is False
 
         # 加入者点各自的「准备」按钮：意图经控制器发给真实 Host。
         for control in (second, third):
-            assert wait_for(
-                lambda control=control: control.seat is not None
-                and control.lobby_view is not None
-            )
-            lobby = control.lobby_view
-            layout = ui_render.make_lobby_layout(ui_render.lobby_capacity(lobby))
-            intent = ui_input.handle_lobby_click(
-                center(layout.prepare_rect),
-                lobby,
-                layout=layout,
-                your_seat=control.seat,
+            intent = click_lobby(
+                control, lobby_layout_of(control.lobby_view).prepare_rect
             )
             assert intent == {"type": "ready", "ready": True}
             control.dispatch(intent)
         assert wait_for(lambda: host.lobby_view["can_start"] is True)
 
         # 全员准备后 Host 点「开始」：三个客户端都收到开局。
-        lobby = host.lobby_view
-        layout = ui_render.make_lobby_layout(ui_render.lobby_capacity(lobby))
-        start = ui_input.handle_lobby_click(
-            center(layout.start_rect), lobby, layout=layout, your_seat=host.seat
-        )
+        start = click_lobby(host, lobby_layout_of(host.lobby_view).start_rect)
         assert start == {"type": "start"}
         host.dispatch(start)
         assert wait_for(
@@ -292,6 +295,8 @@ def test_ui_buttons_walk_real_room_from_lobby_to_started():
         )
         assert server.lobby.started is True
     finally:
-        for control in controls:
+        # 逆序关：先关加入者，最后关 Host，避免 Host 先断把 game_over 发给仍连着的客户端。
+        for control in reversed(controls):
             control.close()
-        server.stop()
+        if server is not None:
+            server.stop()
