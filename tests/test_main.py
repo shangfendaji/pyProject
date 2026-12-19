@@ -374,15 +374,73 @@ def test_main_menu_join_flow_reuses_online_ui(monkeypatch):
     assert called["chapter_map"].chapter_id == "chapter1"
 
 
-def test_main_menu_join_failure_returns_error_code(monkeypatch):
-    monkeypatch.setattr(
-        main_module,
-        "run_menu",
-        lambda **kwargs: menu_action(menu_module.ACTION_JOIN, host="127.0.0.1"),
+def test_main_menu_join_failure_reopens_menu_with_error(monkeypatch):
+    actions = iter(
+        [menu_action(menu_module.ACTION_JOIN, host="127.0.0.1"), None]
     )
-    monkeypatch.setattr(main_module, "run_online_ui", lambda *a, **kw: False)
+    seen_errors = []
 
-    assert main_module.main([]) == 1
+    def fake_run_menu(**kwargs):
+        seen_errors.append(kwargs.get("error"))
+        return next(actions)
+
+    def fake_run_online_ui(address, chapter_map, *, error_sink=None, **kwargs):
+        error_sink.append("连接 Host 失败：[WinError 10061] 目标计算机积极拒绝")
+        return False
+
+    monkeypatch.setattr(main_module, "run_menu", fake_run_menu)
+    monkeypatch.setattr(main_module, "run_online_ui", fake_run_online_ui)
+
+    # 首次失败后应重开菜单（第二次返回 None = 关窗），而不是直接退进程。
+    assert main_module.main([]) == 0
+
+    assert seen_errors[0] is None
+    assert "连接 Host 失败" in seen_errors[1]
+
+
+def test_main_menu_host_failure_reopens_menu_with_error(monkeypatch):
+    actions = iter(
+        [menu_action(menu_module.ACTION_HOST, port=8765), None]
+    )
+    seen_errors = []
+
+    def fake_run_menu(**kwargs):
+        seen_errors.append(kwargs.get("error"))
+        return next(actions)
+
+    def fake_host_game(port, *, error_sink=None, **kwargs):
+        error_sink.append(f"无法在端口 {port} 开房：端口被占用")
+        return False
+
+    monkeypatch.setattr(main_module, "run_menu", fake_run_menu)
+    monkeypatch.setattr(main_module, "host_game", fake_host_game)
+
+    assert main_module.main([]) == 0
+
+    assert seen_errors[0] is None
+    assert "无法在端口 8765 开房" in seen_errors[1]
+
+
+def test_main_menu_launch_error_reopens_menu_instead_of_exiting(monkeypatch):
+    actions = iter(
+        [menu_action(menu_module.ACTION_SINGLE, players=1), None]
+    )
+    seen_errors = []
+
+    def fake_run_menu(**kwargs):
+        seen_errors.append(kwargs.get("error"))
+        return next(actions)
+
+    def broken_load_map(chapter):
+        raise ValueError("缺少地图文件")
+
+    monkeypatch.setattr(main_module, "run_menu", fake_run_menu)
+    monkeypatch.setattr(main_module.board, "load_map", broken_load_map)
+
+    assert main_module.main([]) == 0
+
+    assert seen_errors[0] is None
+    assert "无法启动对局：缺少地图文件" in seen_errors[1]
 
 
 def test_main_menu_closed_without_choice_exits_cleanly(monkeypatch):
