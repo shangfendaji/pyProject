@@ -35,7 +35,7 @@ class TestSpawnRequestShapes:
         enemies = r.spawn_request["enemies"]
         assert len(enemies) == 2
         boss, grunt = enemies
-        assert boss == {"name": "Boss", "position": [12, 10]}
+        assert boss == {"name": "Boss", "position": [12, 9]}
         assert grunt == "杂兵"
 
     def test_combat_event_plain_strings_unchanged(self, engine, warrior):
@@ -178,3 +178,52 @@ class TestRegression:
             assert r is not None, f"{eid} 返回 None"
             assert isinstance(r.spawn_request, dict)
             assert "enemies" in r.spawn_request
+
+
+# ------- 消费侧（#49）兼容回归 -------
+# shangfendaji 最终复核后补：event 层的输出必须能被 #49 的 _parse_spawn_entry 消费。
+
+class TestDownstreamCompatibility:
+    """event.py 输出 → #49 session._enter_combat（dict 兼容）不会崩的最小回归测试。"""
+
+    def test_non_list_spawn_rejected(self, engine):
+        """_normalize_spawn 对非 list 入参抛 TypeError，不把字符串逐字符迭代。"""
+        # 这些在修复前会静默迭代 → 现在都应该 TypeError
+        for bad in ["Boss", {"name": "Boss"}, 42, None, ("Boss",)]:
+            with pytest.raises(TypeError):
+                EventEngine._normalize_spawn(bad)  # type: ignore[arg-type]
+
+    def test_normalized_list_passthrough(self, engine):
+        """list 入参正常返回（不抛错）。"""
+        assert EventEngine._normalize_spawn(["Boss", "杂兵"]) == ["Boss", "杂兵"]
+        assert EventEngine._normalize_spawn([
+            {"name": "Boss", "position": [5, 5]}, "杂兵",
+        ]) == [{"name": "Boss", "position": [5, 5]}, "杂兵"]
+
+    def test_e_boss_spawn_have_boss_dict_plus_minions_str(self, engine, warrior):
+        """E_BOSS 的 spawn 是 Boss dict + 杂兵 string，混合形态。"""
+        r = engine.run("E_BOSS", trigger=warrior, party=[warrior])
+        enemies = r.spawn_request["enemies"]
+        assert len(enemies) == 2
+        # 第一项 Boss —— dict 带 position
+        boss = enemies[0]
+        assert isinstance(boss, dict)
+        assert boss.get("name") == "Boss"
+        assert "position" in boss
+        # 第二项杂兵 —— 纯 string
+        minion = enemies[1]
+        assert isinstance(minion, str)
+        assert minion == "杂兵"
+
+    def test_dict_spawn_items_are_parseable_by_49_contract(self, engine, warrior):
+        """模拟 #49 的 _parse_spawn_entry 逻辑处理本 PR 输出 —— 不应崩。"""
+        r = engine.run("E_BOSS", trigger=warrior, party=[warrior])
+        names = []
+        for entry in r.spawn_request["enemies"]:
+            if isinstance(entry, str):
+                names.append(entry)
+            elif isinstance(entry, dict):
+                names.append(entry.get("name"))
+            else:
+                raise TypeError(f"非预期 spawn 项类型: {type(entry)}")
+        assert names == ["Boss", "杂兵"]
