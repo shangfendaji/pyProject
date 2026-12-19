@@ -292,6 +292,7 @@ class RemoteController:
 
     广播里带 ``chapter`` 时按章节在本地重新加载地图（客户端不结算，
     只用它画棋盘）。``view`` 为 None 表示还没收到 Host 的快照。
+    断线后 ``finished`` 置真：本局结束、不再接受输入，只保留提示并等待关窗。
     """
 
     def __init__(self, chapter_map, client=None):
@@ -299,6 +300,7 @@ class RemoteController:
         self.client = client
         self.view = None
         self.notice = "已加入房间，等待 Host 快照…"
+        self.finished = False
         self._lock = threading.Lock()
 
     def connect(self, address, *, client_factory=Client):
@@ -332,7 +334,13 @@ class RemoteController:
         chapter_map = self.chapter_map
         chapter = message.get("chapter")
         if chapter and chapter != chapter_map.chapter_id:
-            chapter_map = board.load_map(chapter)
+            try:
+                chapter_map = board.load_map(chapter)
+            except board.BoardError as exc:
+                # 接收线程不能因为坏地图数据而中断，提示后继续用旧地图渲染。
+                with self._lock:
+                    self.notice = f"无法加载地图：{exc}"
+                return
         with self._lock:
             self.chapter_map = chapter_map
             self.view = message
@@ -340,7 +348,8 @@ class RemoteController:
 
     def on_disconnect(self, reason):
         with self._lock:
-            self.notice = f"连接断开：{reason}"
+            self.notice = f"连接断开：{reason}（本局结束，可关闭窗口）"
+            self.finished = True
 
     def close(self):
         if self.client is not None:
@@ -371,9 +380,12 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
     """把一条 pygame 事件转成意图并交给控制器；返回是否继续主循环。"""
     if event.type == pygame.QUIT:
         return False
+    if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+        return False
+    if getattr(controller, "finished", False):
+        # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。
+        return True
     if event.type == pygame.KEYDOWN:
-        if event.key == pygame.K_ESCAPE:
-            return False
         controller.dispatch(
             ui_input.handle_key(
                 pygame.key.name(event.key),

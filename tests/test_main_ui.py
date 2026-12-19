@@ -102,6 +102,59 @@ def test_remote_controller_uses_broadcast_and_reloads_map(monkeypatch):
     assert controller.chapter_map is reloaded
 
 
+def test_remote_controller_reports_bad_chapter_map(monkeypatch):
+    controller = main_module.RemoteController(board.load_map("chapter1"))
+    view = {
+        "phase": session_module.PHASE_EXPLORE,
+        "players": [],
+        "enemies": [],
+        "log": [],
+        "chapter": "chapter404",
+    }
+
+    def boom(chapter):
+        raise board.BoardError(f"地图文件不存在：{chapter}")
+
+    monkeypatch.setattr(main_module.board, "load_map", boom)
+
+    controller.on_broadcast(view)
+
+    assert controller.view is None
+    assert controller.notice.startswith("无法加载地图")
+
+
+def test_run_ui_stops_sending_input_after_disconnect():
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    created = {}
+
+    class FakeClient:
+        def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
+            self.sent = []
+            created["client"] = self
+
+        def connect(self):
+            pass
+
+        def send_intent(self, intent):
+            self.sent.append(intent)
+
+        def close(self):
+            pass
+
+    controller = main_module.RemoteController(chapter_map)
+    controller.connect(("127.0.0.1", 1), client_factory=FakeClient)
+    controller.on_broadcast(session.snapshot())
+    controller.on_disconnect("连接被重置")
+    pump = scripted_pump([[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)]])
+
+    main_module.run_ui(controller, pump=pump, frames=2)
+
+    assert controller.finished is True
+    assert "连接断开" in controller.notice
+    assert created["client"].sent == []
+
+
 def test_run_online_ui_connects_with_injected_client(capsys):
     chapter_map = board.load_map("chapter1")
     session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
