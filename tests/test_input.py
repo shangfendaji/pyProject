@@ -1,0 +1,316 @@
+"""输入模块测试（ticket #30/#31/#32）：点击/按键 → 状态机意图。"""
+
+from game import session
+from game.board import load_map
+from game.character import PlayerCharacter
+from game.main import build_local_session
+from game.session import GameSession
+from game.ui import input as input_module
+from game.ui import render
+
+
+class SnapshotFactory:
+    """用真实 GameSession 取快照，避免手写快照形状与状态机脱节。"""
+
+    @staticmethod
+    def explore():
+        chapter_map = load_map("chapter1")
+        game_session = GameSession(
+            chapter_id="chapter1",
+            cells=chapter_map.cells,
+            players=[PlayerCharacter("玩家1", "战士", 1)],
+        )
+        return game_session, chapter_map, game_session.snapshot()
+
+    @staticmethod
+    def with_players(players):
+        chapter_map = load_map("chapter1")
+        game_session = GameSession(
+            chapter_id="chapter1", cells=chapter_map.cells, players=players
+        )
+        return game_session, chapter_map, game_session.snapshot()
+
+
+def tile_center(layout, x, y):
+    return (
+        layout.map_x + x * layout.tile_size + layout.tile_size // 2,
+        layout.map_y + y * layout.tile_size + layout.tile_size // 2,
+    )
+
+
+def panel_row_center(row_rect):
+    return (row_rect[0] + 80, row_rect[1] + row_rect[3] // 2)
+
+
+def test_click_adjacent_tile_returns_move_intent():
+    _, chapter_map, view = SnapshotFactory.explore()
+    layout = render.make_layout(chapter_map)
+
+    intent = input_module.handle_click(
+        tile_center(layout, 1, 0), view, chapter_map, layout=layout
+    )
+
+    assert intent == {"type": "move", "path": [[1, 0]]}
+
+
+def test_click_non_adjacent_tile_returns_none():
+    _, chapter_map, view = SnapshotFactory.explore()
+    layout = render.make_layout(chapter_map)
+
+    assert (
+        input_module.handle_click(
+            tile_center(layout, 5, 5), view, chapter_map, layout=layout
+        )
+        is None
+    )
+
+
+def test_arrow_and_wasd_keys_move_based_on_current_player():
+    _, chapter_map, view = SnapshotFactory.explore()
+
+    assert input_module.handle_key("right", view, chapter_map) == {
+        "type": "move",
+        "path": [[1, 0]],
+    }
+    assert input_module.handle_key("D", view, chapter_map) == {
+        "type": "move",
+        "path": [[1, 0]],
+    }
+    assert input_module.handle_key("down", view, chapter_map) == {
+        "type": "move",
+        "path": [[0, 1]],
+    }
+    assert input_module.handle_key("up", view, chapter_map) is None
+
+
+def test_e_enter_and_end_turn_button():
+    _, chapter_map, view = SnapshotFactory.explore()
+    layout = render.make_layout(chapter_map)
+
+    assert input_module.handle_key("e", view, chapter_map) == {
+        "type": "action",
+        "action": "investigate",
+    }
+    assert input_module.handle_key("enter", view, chapter_map) == {
+        "type": "end_turn"
+    }
+    button = layout.end_turn_rect
+    click = (button[0] + button[2] // 2, button[1] + button[3] // 2)
+    assert input_module.handle_click(click, view, chapter_map, layout=layout) == {
+        "type": "end_turn"
+    }
+    assert input_module.handle_key("x", view, chapter_map) is None
+
+
+def test_click_teammate_heal_or_revive_but_not_current_player():
+    players = [
+        PlayerCharacter("玩家1", "战士", 1, x=0, y=0),
+        PlayerCharacter("玩家2", "游侠", 2, x=1, y=0),
+        PlayerCharacter("玩家3", "法师", 3, x=2, y=0, hp=0),
+    ]
+    _, chapter_map, view = SnapshotFactory.with_players(players)
+    layout = render.make_layout(chapter_map)
+
+    def click_player_row(index):
+        return input_module.handle_click(
+            panel_row_center(render.player_row_rect(index, layout)),
+            view,
+            chapter_map,
+            layout=layout,
+        )
+
+    assert click_player_row(0) is None
+    assert click_player_row(1) == {"type": "action", "action": "heal", "target": 2}
+    assert click_player_row(2) == {"type": "action", "action": "revive", "target": 3}
+
+
+def test_click_enemy_row_attacks_in_combat_and_map_clicks_do_nothing():
+    chapter_map = load_map("chapter1")
+    view = {
+        "type": "broadcast",
+        "chapter": "chapter1",
+        "phase": session.PHASE_COMBAT,
+        "side": session.SIDE_PLAYERS,
+        "current_seat": 1,
+        "outcome": None,
+        "players": [
+            {
+                "seat": 1,
+                "name": "玩家1",
+                "pos": [0, 0],
+                "hp": 24,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+            }
+        ],
+        "enemies": [
+            {"index": 0, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False},
+            {"index": 1, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False},
+        ],
+        "log": [],
+    }
+    layout = render.make_layout(chapter_map)
+    row = render.enemy_row_rect(1, layout)
+    click = (row[0] + 80, row[1] + row[3] // 2)
+
+    assert input_module.handle_click(click, view, chapter_map, layout=layout) == {
+        "type": "action",
+        "action": "attack",
+        "target": 1,
+    }
+    assert (
+        input_module.handle_click(
+            tile_center(layout, 1, 0), view, chapter_map, layout=layout
+        )
+        is None
+    )
+    assert input_module.handle_key("right", view, chapter_map) is None
+    assert input_module.handle_key("enter", view, chapter_map) == {
+        "type": "end_turn"
+    }
+
+
+def test_input_intents_are_accepted_by_real_session():
+    game_session, chapter_map, view = SnapshotFactory.explore()
+    intent = input_module.handle_key("right", view, chapter_map)
+
+    result = game_session.step(intent)
+
+    player = game_session.players[0]
+    assert (player.x, player.y) == (1, 0)
+    assert result["phase"] == session.PHASE_EXPLORE
+
+
+def test_fifth_enemy_does_not_steal_team_row_click():
+    chapter_map = load_map("chapter1")
+    enemies = [
+        {"index": index, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False}
+        for index in range(5)
+    ]
+    view = {
+        "type": "broadcast",
+        "chapter": "chapter1",
+        "phase": session.PHASE_COMBAT,
+        "side": session.SIDE_PLAYERS,
+        "current_seat": 1,
+        "outcome": None,
+        "players": [
+            {
+                "seat": 1,
+                "name": "玩家1",
+                "pos": [0, 0],
+                "hp": 24,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+            },
+            {
+                "seat": 2,
+                "name": "玩家2",
+                "pos": [1, 0],
+                "hp": 14,
+                "max_hp": 24,
+                "move_points": 0,
+                "downed": False,
+            },
+        ],
+        "enemies": enemies,
+        "log": [],
+    }
+    layout = render.layout_for_view(chapter_map, view)
+    player_row = render.player_row_rect(1, layout)
+    click = (player_row[0] + 80, player_row[1] + player_row[3] // 2)
+
+    assert input_module.handle_click(click, view, chapter_map, layout=layout) == {
+        "type": "action",
+        "action": "heal",
+        "target": 2,
+    }
+
+
+def test_investigate_intent_works_with_real_session():
+    from game.event import EventEngine
+
+    chapter_map = load_map("chapter1")
+    player = PlayerCharacter("玩家1", "战士", 1, x=8, y=6)
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[player],
+        event_engine=EventEngine("chapter1"),
+    )
+    view = game_session.snapshot()
+    invest = input_module.handle_key("e", view, chapter_map)
+    assert invest == {"type": "action", "action": "investigate"}
+
+    result = game_session.step(invest)
+
+    assert result["phase"] == session.PHASE_COMBAT
+    assert input_module.handle_key("e", result, chapter_map) is None
+
+
+def test_explore_end_turn_intent_works_with_real_session():
+    players = [
+        PlayerCharacter("玩家1", "战士", 1),
+        PlayerCharacter("玩家2", "游侠", 2),
+    ]
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1", cells=chapter_map.cells, players=players
+    )
+    end = input_module.handle_key("enter", game_session.snapshot(), chapter_map)
+
+    result = game_session.step(end)
+
+    assert result["phase"] == session.PHASE_EXPLORE
+    assert game_session.current_seat == 2
+
+
+def test_combat_attack_and_heal_intents_work_with_real_session():
+    import random
+
+    from game.combat import CombatResolver
+
+    players = [
+        PlayerCharacter("玩家1", "战士", 1, x=0, y=0),
+        PlayerCharacter("玩家2", "游侠", 2, x=1, y=0),
+    ]
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=players,
+        resolver=CombatResolver(random.Random(7)),
+    )
+    game_session.enemies = [
+        session.EnemyState(name="杂兵", hp=8, max_hp=8)
+    ]
+    game_session.phase = session.PHASE_COMBAT
+    view = game_session.snapshot()
+    layout = render.make_layout(chapter_map)
+
+    row = render.enemy_row_rect(0, layout)
+    attack = input_module.handle_click(
+        (row[0] + 80, row[1] + row[3] // 2), view, chapter_map, layout=layout
+    )
+    assert attack == {"type": "action", "action": "attack", "target": 0}
+    game_session.step(attack)
+    assert game_session.enemies[0].hp <= 8
+
+    player_row = render.player_row_rect(0, layout)
+    heal = input_module.handle_click(
+        (player_row[0] + 80, player_row[1] + player_row[3] // 2),
+        game_session.snapshot(),
+        chapter_map,
+        layout=layout,
+    )
+    assert heal == {"type": "action", "action": "heal", "target": 1}
+    game_session.step(heal)
+
+def test_welcome_snapshot_from_online_style_session_works():
+    game_session = build_local_session("chapter1", 2)
+    view = game_session.snapshot()
+    chapter_map = load_map(view["chapter"])
+
+    assert input_module.handle_key("down", view, chapter_map) is not None

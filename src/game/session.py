@@ -11,6 +11,7 @@
 from dataclasses import dataclass
 
 from game import config
+from game.board import Cell
 
 PHASE_EXPLORE = "探索阶段"
 PHASE_COMBAT = "战斗阶段"
@@ -21,14 +22,6 @@ OUTCOME_LOSE = "失败"
 
 SIDE_PLAYERS = "玩家"
 SIDE_ENEMIES = "敌人"
-
-
-@dataclass(frozen=True)
-class Cell:
-    """地图格子：地形 + 绑定的调查点事件 ID。"""
-
-    terrain: str = config.TERRAIN_PASSABLE
-    event_id: str | None = None
 
 
 @dataclass
