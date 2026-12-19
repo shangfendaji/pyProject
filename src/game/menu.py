@@ -228,6 +228,9 @@ def render(canvas, menu):
             x, y, w, h = button_rects()[key]
             canvas.rect(x, y, w, h, BUTTON_COLOR, TEXT_COLOR)
             canvas.text(x + 130, y + 12, label, TEXT_COLOR, size=22)
+        # 开局失败后重开菜单时，把上一轮的错误留在首页底部。
+        if menu.error:
+            canvas.text(MARGIN, HEIGHT - 30, menu.error, DANGER, size=14)
         return WIDTH, HEIGHT
 
     canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], TEXT_COLOR, size=24)
