@@ -220,15 +220,18 @@ def test_main_rejects_bad_join_address(capsys):
 
 
 class _StdoutLines(io.TextIOBase):
-    """把 print 的每行实时记进列表，便于在线程阻塞等输入时按文本轮询。"""
+    """把 print 的输出按行实时记进列表，便于在线程阻塞等输入时轮询。
+
+    收集发生在后台线程与本线程之间：CPython 下 ``list.extend`` 原子，因此不需
+    额外加锁。空行也照收，保证行数与 print 的实际输出一致（``print(end="")``
+    这类无换行输出不会被丢弃）。
+    """
 
     def __init__(self, lines):
         self._lines = lines
 
     def write(self, text):
-        for line in text.splitlines():
-            if line:
-                self._lines.append(line)
+        self._lines.extend(text.splitlines())
         return len(text)
 
 
@@ -254,7 +257,7 @@ class MainConsoleRun:
             try:
                 with redirect_stdout(_StdoutLines(self.lines)):
                     self.code = main_module.main(argv)
-            except BaseException as exc:  # 记录后由超时断言暴露原因
+            except Exception as exc:  # 记录后由 stop() 的断言暴露原因
                 self.error = exc
 
         self.thread = threading.Thread(target=target, daemon=True)
@@ -268,16 +271,19 @@ class MainConsoleRun:
     def mark(self):
         return len(self.lines)
 
-    def wait_from(self, index, text, timeout=3.0):
+    def wait_from(self, index, text, timeout=2.0):
         return wait_until(
             lambda: any(text in line for line in self.lines[index:]), timeout
         )
 
     def stop(self):
+        """投 quit 并等 main 退出；超时未退出直接失败，避免 code 为 None 的误读。"""
         self.feed("quit")
         self.thread.join(timeout=3)
         if self.thread.is_alive():
             self.feed("quit")
+            self.thread.join(timeout=3)
+        assert not self.thread.is_alive(), "main() 未在超时内退出"
         return self.code
 
 
@@ -333,6 +339,45 @@ def test_main_join_console_runs_prepare_commands_against_real_host(monkeypatch):
     finally:
         code = run.stop()
         server.stop()
+
+    assert run.error is None
+    assert code == 0
+
+
+def test_main_host_console_start_reaches_started(monkeypatch):
+    """Host 在控制台发 start 成功开局：另一客户端准备后 Host 收到「对局开始」。
+
+    加入者用真实 ``Client`` 而不是第二个 ``main()``：``redirect_stdout`` 是进程级
+    的，两个 main 线程同时捕获会互相覆盖，所以只有 Host 走完整入口。
+    """
+    recorded = {}
+    real_server = main_module.Server
+
+    class RecordingServer(real_server):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            recorded["server"] = self
+
+    monkeypatch.setattr(main_module, "Server", RecordingServer)
+    run = MainConsoleRun().start(
+        monkeypatch, ["--host", "--port", "0", "--console"]
+    )
+    guest = None
+    try:
+        assert run.wait_from(0, "房间已开启，端口")
+        guest = Client("127.0.0.1", recorded["server"].port)
+        guest.connect()
+        guest.send_ready()
+        # Host 侧看到两人都已准备（can_start）后才发 start。
+        assert run.wait_from(0, "seat 2：已准备"), "\n".join(run.lines)
+
+        index = run.mark()
+        run.feed("start")
+        assert run.wait_from(index, "对局开始")
+    finally:
+        code = run.stop()
+        if guest is not None:
+            guest.close()
 
     assert run.error is None
     assert code == 0
