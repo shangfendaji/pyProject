@@ -87,7 +87,10 @@
       "once": true,
       "description": "Boss 战。",
       "effect": {
-        "spawn": ["Boss", "杂兵"],
+        "spawn": [
+          {"name": "Boss", "position": [12, 9]},
+          "杂兵"
+        ],
         "message": "Boss 出现！击败它即可通关。"
       }
     }
