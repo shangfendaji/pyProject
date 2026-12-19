@@ -503,6 +503,33 @@ def test_lobby_render_shows_seat_names_prepare_state_and_buttons():
     ])
 
 
+def test_lobby_notice_is_drawn_below_buttons_without_overlap():
+    lobby = {
+        "type": "lobby",
+        "capacity": 2,
+        "started": False,
+        "can_start": False,
+        "seats": [
+            {"seat": 1, "occupied": True, "ready": True},
+            {"seat": 2, "occupied": True, "ready": False},
+        ],
+    }
+    canvas = RecordingCanvas()
+
+    layout = render.render_lobby(
+        canvas, lobby, your_seat=1, notice="Host 提示：还有玩家未准备：seat 2"
+    )
+
+    notice_texts = [
+        (y, text) for text, _x, y, _size in canvas.texts
+        if "未准备" in text and text.startswith("Host 提示")
+    ]
+    assert notice_texts and notice_texts[0][1] == "Host 提示：还有玩家未准备：seat 2"
+    notice_y = notice_texts[0][0]
+    assert notice_y >= layout.prepare_rect[1] + layout.prepare_rect[3] + 8
+    assert layout.height >= notice_y + 14
+
+
 def test_lobby_host_sees_start_button_only_when_can_start():
     lobby = {
         "type": "lobby",

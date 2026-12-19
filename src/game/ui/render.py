@@ -414,9 +414,10 @@ def make_lobby_layout(capacity=4) -> LobbyLayout:
     row_y = 90
     row_height = 40
     prepare_y = row_y + capacity * row_height + 24
+    # 按钮下方另留一行给提示文字（notice），避免与按钮垂直重叠。
     return LobbyLayout(
         width=width,
-        height=prepare_y + 64,
+        height=prepare_y + 44 + 12 + 28,
         row_y=row_y,
         row_height=row_height,
         prepare_rect=(margin, prepare_y, 200, 44),
@@ -501,7 +502,10 @@ def render_lobby(canvas, lobby, *, players=None, your_seat=None, notice=None) ->
         canvas.rect(start_rect[0], start_rect[1], start_rect[2], start_rect[3], fill, TILE_OUTLINE)
         canvas.text(start_rect[0] + 40, start_rect[1] + 10, "开始", (255, 255, 255), size=16)
     if notice:
-        canvas.text(30, layout.height - 26, notice, DANGER, size=14)
+        canvas.text(
+            30, layout.prepare_rect[1] + layout.prepare_rect[3] + 12,
+            notice, DANGER, size=14,
+        )
     return layout
 
 
