@@ -10,7 +10,7 @@
   - `data/events/chapter1.json`：`E_BOSS` 的 `spawn_request` 支持为 Boss 指定 `position`；普通敌人（杂兵/射手）继续只列敌种名，由摆放逻辑螺旋定位。
   - `event.py`：`EventResult.spawn_request` 结构扩展，兼容「敌种名列表」与「带坐标的敌种」两种形态（消费侧谢诗祺按「优先 position、缺失则螺旋」处理）。
   - `spawn_request` 形状定案并写入 spec 不确定项：保留 `{"enemies": [...]}`，其中每项可以是 `"杂兵"` 字符串，或 `{"name": "Boss", "position": [x, y]}` 对象。
-  - 校验：`position` 必须是地图内的整数坐标（越界/非整数由加载或结算时报错）。
+  - 校验：`position` 必须是两个整数的列表（结构校验由 `event.py` 做；越界/落在阻挡地形由摆放逻辑判定）。
 - 不含：
   - 敌人摆放算法（谢诗祺）；敌人渲染（刘雨杰）；存档字段若受坐标影响则同步跟进，否则不动存档。
   - 新增事件类型、新增敌人种类、事件平衡性数值。
@@ -32,7 +32,7 @@
 
 ## 5. 依赖 / 接口
 
-- 依赖：`game.event`（已有）、`game.board`（校验坐标时）、`data/events/chapter1.json`。
+- 依赖：`game.event`（已有）、`data/events/chapter1.json`。坐标的越界/阻挡校验由消费侧摆放逻辑（谢诗祺）负责，`event.py` 不依赖 `game.board`。
 - 对外接口：`EventResult.spawn_request` 结构扩展（`{"enemies": ["杂兵" | {"name","position"}]}`），消费方为谢诗祺的敌人摆放逻辑。
 
 ## 6. 不确定项
