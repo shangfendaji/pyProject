@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from game import config
 from game.board import Cell
+from game.enemy import choose_target, pathfind
 
 PHASE_EXPLORE = "探索阶段"
 PHASE_COMBAT = "战斗阶段"
@@ -26,16 +27,19 @@ SIDE_ENEMIES = "敌人"
 
 @dataclass
 class EnemyState:
-    """战斗中的敌人槽位。
+    """战斗中的敌人实体：身份、血量与地图坐标/移动力。
 
-    状态机只持有身份与血量快照，命中/伤害由 resolver 落地（改 hp），
-    这里只读 hp 判断是否倒下。
+    新字段都有默认值以兼容旧的手工构造；正常出场由 session 摆放并赋予坐标。
+    命中/伤害由 resolver 落地（改 hp），命中与视线由选择/结算器校验。
     """
 
     name: str
     hp: int
     max_hp: int
     boss: bool = False
+    x: int | None = None
+    y: int | None = None
+    move_points: int = 0
 
     @property
     def down(self):
@@ -56,6 +60,9 @@ class GameSession:
         self.event_engine = event_engine
         self.resolver = resolver
         self.rng = rng
+        bind_cells = getattr(resolver, "bind_cells", None)
+        if callable(bind_cells):
+            bind_cells(self.cells)
         self.phase = PHASE_EXPLORE
         self.log = []
         self.enemies = []
@@ -150,27 +157,142 @@ class GameSession:
 
         enemies = (result.spawn_request or {}).get("enemies") or []
         if enemies:
-            self._enter_combat(enemies)
-            log.append("进入战斗阶段")
-            return self._broadcast(log)
+            log.extend(self._enter_combat(enemies, position))
+            if self.phase == PHASE_COMBAT:
+                log.append("进入战斗阶段")
+                return self._broadcast(log)
         return self._finish_turn(log)
 
-    def _enter_combat(self, enemy_names):
-        """按 spawn_request 生成敌人槽位，玩家团队先手（当前玩家继续行动）。"""
-        self.enemies = [self._make_enemy(name) for name in enemy_names]
-        self.phase = PHASE_COMBAT
-        self.active_side = SIDE_PLAYERS
-        # 战斗阶段不移动，清掉探索阶段残留的移动力快照。
-        self.move_points.clear()
+    def _enter_combat(self, enemy_names, origin=None):
+        """按 spawn_request 摆放敌人；成功至少生成一个才进入战斗阶段。
+
+        每个生成项可以是敌人名字符串，或 Boss 的 `{"name": ..., "position": [x, y]}`。
+        普通敌人仍只用字符串，带 position 会被拒绝。固定位置越界或落在阻挡地形
+        抛 SessionError；固定位置已被占据时回退到螺旋空位并记日志。
+        返回摆放过程的日志（不进入战斗阶段时不改阶段与当前玩家）。
+        """
+        if origin is None:
+            origin = self._position(self._require_current_player())
+        origin = (int(origin[0]), int(origin[1]))
+        occupied = {self._position(player) for player in self.players}
+        placed = []
+        spawn_log = []
+
+        for entry in enemy_names:
+            name, requested, template = self._parse_spawn_entry(entry)
+            requested_position = None
+            if requested is not None:
+                requested_position = self._validate_boss_position(
+                    name, requested, template
+                )
+
+            position = requested_position
+            if position is not None and position in occupied:
+                spawn_log.append(
+                    f"{name} 的指定位置 {list(position)} 已被占据，回退到就近的空位"
+                )
+                position = None
+            if position is None:
+                position = self._find_spawn_cell(origin, occupied)
+            if position is None:
+                spawn_log.append(
+                    f"空位不足：{name} 无法摆放，本次只生成 {len(placed)} 个敌人"
+                )
+                break
+            placed.append(self._make_enemy(name, position[0], position[1]))
+            occupied.add(position)
+
+        self.enemies = placed
+        if placed:
+            self.phase = PHASE_COMBAT
+            self.active_side = SIDE_PLAYERS
+            # 战斗阶段不移动，清掉探索阶段残留的移动力快照。
+            self.move_points.clear()
+        return spawn_log
+
+    def _parse_spawn_entry(self, entry):
+        """把一个 spawn_request 项解析为 (name, requested_position, template)。"""
+        if isinstance(entry, str):
+            name = entry
+            requested = None
+        elif isinstance(entry, dict):
+            name = entry.get("name")
+            requested = entry.get("position")
+            if not isinstance(name, str) or not name:
+                raise SessionError(f"敌人配置缺少名字：{entry!r}")
+        else:
+            raise SessionError(f"敌人配置格式错误：{entry!r}")
+        template = config.ENEMIES.get(name)
+        if template is None:
+            raise SessionError(f"未知敌人：{name}")
+        if isinstance(entry, dict) and not template.get("boss", False):
+            raise SessionError(f"普通敌人只能使用字符串出场：{name}")
+        return name, requested, template
+
+    def _validate_boss_position(self, name, requested, template):
+        if not template.get("boss", False):
+            raise SessionError(f"只有 Boss 可以指定出场坐标：{name}")
+        if (
+            not isinstance(requested, (list, tuple))
+            or len(requested) != 2
+            or any(type(coordinate) is not int for coordinate in requested)
+        ):
+            raise SessionError(f"敌人位置格式错误：{name} {requested!r}")
+        position = (requested[0], requested[1])
+        cell = self.cells.get(position)
+        if cell is None:
+            raise SessionError(f"敌人位置越界：{name} {list(position)}")
+        if cell.terrain == config.TERRAIN_BLOCKED:
+            raise SessionError(f"敌人位置是阻挡地形：{name} {list(position)}")
+        return position
 
     @staticmethod
-    def _make_enemy(name):
+    def _ring_positions(origin, radius):
+        """曼哈顿半径 ring 上的格子，从正上方起顺时针枚举。"""
+        x, y = origin
+        yield (x, y - radius)
+        if radius == 0:
+            return
+        for offset in range(1, radius + 1):
+            yield (x + offset, y - radius + offset)
+        for offset in range(1, radius + 1):
+            yield (x + radius - offset, y + offset)
+        for offset in range(1, radius + 1):
+            yield (x - offset, y + radius - offset)
+        for offset in range(1, radius):
+            yield (x - radius + offset, y - offset)
+
+    def _find_spawn_cell(self, origin, occupied):
+        """从原点向外找最近的空可通行格；只看 cells 中非阻挡且未被占据的格。"""
+        if not self.cells:
+            return None
+        max_radius = max(
+            abs(x - origin[0]) + abs(y - origin[1]) for x, y in self.cells
+        )
+        for radius in range(max_radius + 1):
+            for position in self._ring_positions(origin, radius):
+                if position in occupied:
+                    continue
+                cell = self.cells.get(position)
+                if cell is None or cell.terrain == config.TERRAIN_BLOCKED:
+                    continue
+                return position
+        return None
+
+    @staticmethod
+    def _make_enemy(name, x=None, y=None):
         template = config.ENEMIES.get(name)
         if template is None:
             raise SessionError(f"未知敌人：{name}")
         hp = template["hp"]
         return EnemyState(
-            name=name, hp=hp, max_hp=hp, boss=template.get("boss", False)
+            name=name,
+            hp=hp,
+            max_hp=hp,
+            boss=template.get("boss", False),
+            x=x,
+            y=y,
+            move_points=int(template.get("move", 0)),
         )
 
     def _handle_resolve(self, player, action, target_seat, finish):
@@ -255,19 +377,87 @@ class GameSession:
         self.active_side = SIDE_PLAYERS
 
     def _run_enemy_round(self, log):
-        """敌人侧行动：每个存活敌人调用一次 resolver，AI 与伤害由适配器落地。"""
+        """敌人侧行动：重置移动力 → 按需走 BFS 最短路径 → 每个存活敌人一次结算。"""
         if self.resolver is None:
             raise SessionError("战斗结算未接入")
         self.active_side = SIDE_ENEMIES
         for enemy in self.enemies:
             if enemy.down:
                 continue
+            log.extend(self._move_enemy(enemy))
             detail = self.resolver.resolve("enemy_turn", enemy, self.players)
             log.append(f"{enemy.name} 行动")
             if isinstance(detail, dict) and detail.get("log"):
                 log.extend(detail["log"])
             if all(player.down for player in self.players):
                 return
+
+    def _enemy_occupied_positions(self, enemy):
+        """敌人寻路时不可进入的格：所有玩家与除自己外的所有敌人（含倒地者）。"""
+        occupied = {self._position(player) for player in self.players}
+        for other in self.enemies:
+            if other is enemy:
+                continue
+            if other.x is not None and other.y is not None:
+                occupied.add((int(other.x), int(other.y)))
+        return occupied
+
+    def _move_enemy(self, enemy):
+        """为一个存活敌人执行移动编排，返回移动日志（不调用 resolver）。
+
+        已在射程与视线内能攻击任一存活玩家时保持原位（随后由选择器按规则
+        选目标）；否则用四邻域 BFS 寻找到可达存活玩家的最短路径，朝路径
+        最短者（同长取 HP 低、再 seat 小）前进。BFS 只按格数计步，所以
+        每次真正进入困难格耗 2 点移动力；移动力不足时停在前一格的当前位置。
+        玩家与任何其他实体的格都不可进入，故最多停在目标玩家相邻格。
+        无坐标的手工旧敌人跳过移动，保持旧测试与旧快照兼容。
+        """
+        template = config.ENEMIES.get(enemy.name)
+        if template is None:
+            raise SessionError(f"未知敌人：{enemy.name}")
+        enemy.move_points = int(template.get("move", 0))
+        if enemy.x is None or enemy.y is None:
+            return []
+        start = (int(enemy.x), int(enemy.y))
+        if choose_target(enemy, self.players, self.cells) is not None:
+            return []
+
+        occupied = self._enemy_occupied_positions(enemy)
+        best = None
+        for player in self.players:
+            if player.down:
+                continue
+            goal = self._position(player)
+            blocked = set(occupied)
+            # pathfind 不允许进入被占终点；目标玩家本身要作为终点才能算出路线，
+            # 实际行进循环仍会在进入任何被占格前停下。
+            blocked.discard(goal)
+            path = pathfind(self.cells, start, goal, blocked)
+            if path is None or len(path) <= 1:
+                continue
+            rank = (len(path), player.hp, player.seat)
+            if best is None or rank < best[0]:
+                best = (rank, path)
+        if best is None:
+            return []
+
+        for next_position in best[1][1:]:
+            if next_position in occupied:
+                break
+            cell = self.cells.get(next_position)
+            if cell is None:
+                break
+            step_cost = 2 if cell.terrain == config.TERRAIN_DIFFICULT else 1
+            if enemy.move_points < step_cost:
+                break
+            enemy.x, enemy.y = next_position
+            enemy.move_points -= step_cost
+        if (enemy.x, enemy.y) == start:
+            return []
+        return [
+            f"{enemy.name} 从 {start} 移动到 {(enemy.x, enemy.y)}，"
+            f"剩余移动力 {enemy.move_points}"
+        ]
 
     def _check_combat_outcome(self, log):
         """胜负判定：全体玩家倒地判负；击败 Boss 或敌人全灭判胜。"""
@@ -328,9 +518,19 @@ class GameSession:
             raise SessionError("移动路径为空")
 
         remaining = self.move_points.get(player.seat, 0)
+        occupied = {
+            self._position(other) for other in self.players if other is not player
+        }
+        enemy_positions = {
+            (int(enemy.x), int(enemy.y))
+            for enemy in self.enemies
+            if enemy.x is not None and enemy.y is not None
+        }
+        occupied |= enemy_positions
         cost = 0
         position = self._position(player)
-        for step in path:
+        last_index = len(path) - 1
+        for index, step in enumerate(path):
             target = (step[0], step[1])
             if abs(target[0] - position[0]) + abs(target[1] - position[1]) != 1:
                 raise SessionError(f"只能走到相邻格：{position} -> {target}")
@@ -339,7 +539,18 @@ class GameSession:
                 raise SessionError(f"目标格在地图外：{target}")
             if cell.terrain == config.TERRAIN_BLOCKED:
                 raise SessionError(f"阻挡地形不可进入：{target}")
-            cost += 2 if cell.terrain == config.TERRAIN_DIFFICULT else 1
+            if target in occupied:
+                if index == last_index:
+                    raise SessionError(f"目标格已被占据：{target}")
+                if target in enemy_positions:
+                    # 敌人格对玩家视作困难地形，可越过但不能停留。
+                    step_cost = 2
+                else:
+                    # 队友格可越过，按原地形消耗移动力。
+                    step_cost = 2 if cell.terrain == config.TERRAIN_DIFFICULT else 1
+            else:
+                step_cost = 2 if cell.terrain == config.TERRAIN_DIFFICULT else 1
+            cost += step_cost
             if cost > remaining:
                 raise SessionError(f"移动力不足：需要 {cost}，剩余 {remaining}")
             position = target
@@ -377,6 +588,13 @@ class GameSession:
             "max_hp": enemy.max_hp,
             "boss": enemy.boss,
             "down": enemy.down,
+            "pos": (
+                [int(enemy.x), int(enemy.y)]
+                if enemy.x is not None and enemy.y is not None
+                else None
+            ),
+            "range": int(config.ENEMIES.get(enemy.name, {}).get("range", 1)),
+            "move_points": enemy.move_points,
         }
 
     def _player_view(self, player):
