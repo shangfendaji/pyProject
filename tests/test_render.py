@@ -204,7 +204,9 @@ def test_load_font_picks_first_available_cjk_candidate():
     assert font.size == 16
 
 
-def test_load_font_falls_back_to_default_when_no_candidate():
+def test_load_font_falls_back_to_default_when_no_candidate(monkeypatch):
+    import os as _os
+
     class FakeFont:
         def __init__(self, path, size):
             self.path = path
@@ -221,6 +223,9 @@ def test_load_font_falls_back_to_default_when_no_candidate():
 
     class FakePy:
         font = FakePyFont
+
+    # 确保硬编码字体路径在该测试里也不存在
+    monkeypatch.setattr(_os.path, "isfile", lambda p: False)
 
     font = render.load_font(FakePy, 16)
 

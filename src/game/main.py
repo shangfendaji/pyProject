@@ -461,32 +461,37 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
     """把一条 pygame 事件转成意图并交给控制器；返回是否继续主循环。"""
     if event.type == pygame.QUIT:
         return False
+    # 结束页 Esc 不直接退进程，让 handle_key 拦截成 over→quit
     if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-        return False
+        view = getattr(controller, "view", None) or {}
+        if view.get("phase") != PHASE_OVER:
+            return False
     if getattr(controller, "finished", False):
         # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。
         return True
     your_seat = getattr(controller, "seat", None)
+    intent = None
     if event.type == pygame.KEYDOWN:
-        controller.dispatch(
-            ui_input.handle_key(
-                pygame.key.name(event.key),
-                controller.view,
-                chapter_map,
-                layout=layout,
-                your_seat=your_seat,
-            )
+        intent = ui_input.handle_key(
+            pygame.key.name(event.key),
+            controller.view,
+            chapter_map,
+            layout=layout,
+            your_seat=your_seat,
         )
     elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-        controller.dispatch(
-            ui_input.handle_click(
-                event.pos,
-                controller.view,
-                chapter_map,
-                layout=layout,
-                your_seat=your_seat,
-            )
+        intent = ui_input.handle_click(
+            event.pos,
+            controller.view,
+            chapter_map,
+            layout=layout,
+            your_seat=your_seat,
         )
+    # 结束页意图：拦截，不传给 session.step（session 不认识 type=over）
+    if intent and intent.get("type") == "over":
+        controller._over_action = intent.get("action")
+        return True
+    controller.dispatch(intent)
     return True
 
 
@@ -595,12 +600,25 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
             if screen is None or screen.get_size() != (layout.width, layout.height):
                 screen, canvas = _open_window(pygame, layout)
 
+            # 结束页：事件层需要 over 按钮 rect → 提前算好挂 view（不等 render）
+            if view.get("phase") == PHASE_OVER:
+                rect_menu, rect_quit = ui_render.over_button_rects(layout)
+                view["_over_menu_rect"] = rect_menu
+                view["_over_quit_rect"] = rect_quit
+
             for event in _next_events(pygame, pump):
                 if not _handle_event(pygame, controller, chapter_map, layout, event):
                     running = False
                     break
             if not running:
                 break
+
+            # 结束页按钮：to_menu → 重启主菜单循环；quit → 关窗
+            over_action = getattr(controller, "_over_action", None)
+            if over_action:
+                controller._over_action = None
+                pygame.quit()
+                return over_action  # "to_menu" 或 "quit"
 
             # 事件可能触发了敌人出场或换人，用最新快照渲染。
             view = controller.view
@@ -709,11 +727,18 @@ def launch_action(action, chapter=DEFAULT_CHAPTER, *, error_sink=None):
 
     `error_sink` 是可选列表：开房 / 连接失败时把错误文本写进去，供入口重开
     菜单时显示，而不是让进程直接退出。
+
+    返回值：0 正常结束 / 1 联机失败 / "to_menu" 请求重启菜单循环。
     """
     if action.kind == menu_module.ACTION_SINGLE:
         chapter_map = board.load_map(chapter)
         session = build_local_session(chapter, action.players, chapter_map=chapter_map)
-        run_ui(LocalController(session, chapter_map))
+        result = run_ui(LocalController(session, chapter_map))
+        # run_ui 返回 None=正常关窗 或 "to_menu"=请求回主菜单；其他（测试 mock）→ 0
+        if result is None or result == 0 or result is False:
+            return 0
+        if result == "to_menu":
+            return "to_menu"
         return 0
     if action.kind == menu_module.ACTION_HOST:
         joined = host_game(
@@ -881,8 +906,8 @@ def main(argv=None) -> int:
 
     try:
         if sum(modes) == 0:
-            # 菜单循环：开局失败（端口被占、连不上 Host）回到菜单显示错误，
-            # 而不是让窗口随进程一起消失。
+            # 菜单循环：开局失败（端口被占、连不上 Host）回到菜单显示错误；
+            # 对局结束（to_menu）也回到菜单继续选，而不是让窗口随进程一起消失。
             errors = []
             while True:
                 action = run_menu(error=errors[-1] if errors else None)
@@ -897,8 +922,12 @@ def main(argv=None) -> int:
                     # 与 pygame.error 一样走外层退出逻辑，不被误标成启动失败。
                     errors.append(f"无法启动对局：{exc}")
                     code = 1
+                if code == "to_menu":
+                    continue
                 if code == 0:
                     return 0
+                # code == 1（联机失败）：errors 已被 error_sink 或 ValueError 填上，
+                # 下一轮菜单 run_menu(error=errors[-1]) 会显示。
 
         if args.single:
             chapter_map = board.load_map(args.chapter)

@@ -402,15 +402,18 @@ def test_combat_alternates_player_round_and_enemy_round():
     game = start_combat(["杂兵", "射手"], players, resolver)
     resolver.calls.clear()
 
-    first = game.step({"type": "action", "action": "attack", "target": 0})
+    first_attack = game.step({"type": "action", "action": "attack", "target": 0})
 
     assert [call[0] for call in resolver.calls] == ["attack"]
+
+    first = game.step({"type": "end_turn"})
     assert first["current_seat"] == 2
     assert first["side"] == session_module.SIDE_PLAYERS
 
-    second = game.step({"type": "action", "action": "attack", "target": 0})
+    second_attack = game.step({"type": "action", "action": "attack", "target": 0})
 
     # 全队行动完才轮到敌人，敌人各行动一次后回到玩家侧首个存活座位
+    second = game.step({"type": "end_turn"})
     assert [call[0] for call in resolver.calls] == [
         "attack",
         "attack",
@@ -433,6 +436,7 @@ def test_downed_enemies_skip_their_turn():
     game = start_combat(["杂兵", "射手"], [make_player(seat=1)], resolver)
 
     game.step({"type": "action", "action": "attack", "target": 0})
+    game.step({"type": "end_turn"})
 
     assert [call[0] for call in resolver.calls] == ["attack", "enemy_turn"]
     assert resolver.calls[1][1].name == "射手"
@@ -469,6 +473,7 @@ def test_clearing_all_enemies_wins_when_there_is_no_boss():
     game = start_combat(["杂兵", "杂兵"], [make_player(seat=1)], resolver)
 
     game.step({"type": "action", "action": "attack", "target": 0})
+    game.step({"type": "end_turn"})
     result = game.step({"type": "action", "action": "attack", "target": 1})
 
     assert game.phase == session_module.PHASE_OVER

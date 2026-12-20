@@ -96,8 +96,10 @@ def test_real_session_attack_turns_enemy_ai_and_win_use_combat_resolver():
     assert rng.calls == []  # 调查本身不消耗骰子
 
     # 第一轮：玩家 d20=10 + 命中修正 3 命中 AC 10，1d6=4 + 力量 3 造成 7，敌人剩 1。
-    # 随后同一玩家轮次结束后自动进入敌人回合，敌人 d20=1 自然失手，不掷伤害。
-    first = session.step({"type": "action", "action": "attack", "target": 0})
+    # 玩家 end_turn 后自动进入敌人回合，敌人 d20=1 自然失手，不掷伤害。
+    first_attack = session.step({"type": "action", "action": "attack", "target": 0})
+    first = session.step({"type": "end_turn"})
+    first["log"] = first_attack["log"] + first["log"]
 
     assert session.phase == PHASE_COMBAT and session.outcome is None
     assert session.enemies[0].hp == 1 and session.enemies[0].down is False
@@ -138,14 +140,18 @@ def test_real_session_enemy_turn_can_critically_down_low_hp_player():
     session.step({"type": "action", "action": "investigate"})
 
     # 战士 d20=2 + 3 = 5 < Boss AC 15：未命中，且不掷伤害骰。
-    miss = session.step({"type": "action", "action": "attack", "target": 0})
+    miss_attack = session.step({"type": "action", "action": "attack", "target": 0})
+    miss = session.step({"type": "end_turn"})
+    miss["log"] = miss_attack["log"] + miss["log"]
     assert session.enemies[0].hp == 40
     assert miss["current_seat"] == 2 and rng.calls == [(1, 20)]
 
     # 游侠自然 20 暴击命中；无武器 1d4 取满值 4 + 力量 1 = 5，Boss 剩 35。
-    # 随后敌人回合，Boss 用 2d6 的暴击满值 12 按 AI 选择最少 HP 的游侠，游侠 HP 3 → 0 倒地。
+    # 玩家 end_turn 后进入敌人回合，Boss 用 2d6 的暴击满值 12 按 AI 选择最少 HP 的游侠，游侠 HP 3 → 0 倒地。
     # Boss 的暴击不消耗伤害骰，因此随机源只消耗三枚 d20。
-    result = session.step({"type": "action", "action": "attack", "target": 0})
+    result_attack = session.step({"type": "action", "action": "attack", "target": 0})
+    result = session.step({"type": "end_turn"})
+    result["log"] = result_attack["log"] + result["log"]
 
     assert rng.calls == [(1, 20), (1, 20), (1, 20)] and rng.values == []
     assert session.enemies[0].hp == 35 and session.enemies[0].down is False
