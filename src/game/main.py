@@ -892,9 +892,9 @@ def main(argv=None) -> int:
                 try:
                     code = launch_action(action, args.chapter, error_sink=errors)
                 except ValueError as exc:
-                    # 只接开局准备阶段的领域错误（BoardError / MenuError /
-                    # SessionError 等都继承 ValueError）；对局过程中的
-                    # runtime 错误（含 pygame.error）仍走外层退出逻辑。
+                    # 只接开局准备阶段的 ValueError（BoardError / MenuError）。
+                    # SessionError / LobbyError / ClientError 都是 RuntimeError，
+                    # 与 pygame.error 一样走外层退出逻辑，不被误标成启动失败。
                     errors.append(f"无法启动对局：{exc}")
                     code = 1
                 if code == 0:
