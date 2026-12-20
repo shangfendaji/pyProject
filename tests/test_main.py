@@ -443,6 +443,38 @@ def test_main_menu_launch_error_reopens_menu_instead_of_exiting(monkeypatch):
     assert "无法启动对局：缺少地图文件" in seen_errors[1]
 
 
+def test_run_online_ui_connect_failure_fills_error_sink():
+    """真实 run_online_ui：连不上 Host 时把原因写进 error_sink。"""
+    sink = []
+
+    ok = main_module.run_online_ui(
+        ("127.0.0.1", 1), main_module.board.load_map("chapter1"), error_sink=sink
+    )
+
+    assert ok is False
+    assert len(sink) == 1
+    assert "连接 Host 失败" in sink[0]
+
+
+def test_host_game_port_taken_fills_error_sink(monkeypatch):
+    """真实 host_game：端口被占时把原因写进 error_sink。"""
+
+    class BusyServer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise OSError("端口被占用")
+
+    monkeypatch.setattr(main_module, "Server", BusyServer)
+    sink = []
+
+    assert main_module.host_game(8765, error_sink=sink) is False
+
+    assert len(sink) == 1
+    assert "无法在端口 8765 开房" in sink[0]
+
+
 def test_main_menu_closed_without_choice_exits_cleanly(monkeypatch):
     monkeypatch.setattr(main_module, "run_menu", lambda **kwargs: None)
     monkeypatch.setattr(

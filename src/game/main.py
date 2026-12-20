@@ -701,13 +701,13 @@ def _menu_key_text(pygame, event):
     return None
 
 
-def launch_action(action, chapter=DEFAULT_CHAPTER, *, errors=None):
+def launch_action(action, chapter=DEFAULT_CHAPTER, *, error_sink=None):
     """把主菜单决定接到既有开局流程，与命令行共用同一套入口。
 
     图形模式已有大厅界面：进房后先画大厅（准备 / 开始），全员准备后 Host
     点开始时由服务器广播「对局开始」，然后进入对局界面。
 
-    `errors` 是可选列表：开房 / 连接失败时把错误文本写进去，供入口重开
+    `error_sink` 是可选列表：开房 / 连接失败时把错误文本写进去，供入口重开
     菜单时显示，而不是让进程直接退出。
     """
     if action.kind == menu_module.ACTION_SINGLE:
@@ -721,14 +721,14 @@ def launch_action(action, chapter=DEFAULT_CHAPTER, *, errors=None):
             chapter=chapter,
             player_count=action.players,
             console=False,
-            error_sink=errors,
+            error_sink=error_sink,
         )
         return 0 if joined else 1
     if action.kind == menu_module.ACTION_JOIN:
         joined = run_online_ui(
             (action.host, action.port),
             board.load_map(chapter),
-            error_sink=errors,
+            error_sink=error_sink,
         )
         return 0 if joined else 1
     raise ValueError(f"未知开局方式：{action.kind}")
@@ -807,7 +807,13 @@ def host_game(
                 write=write or print,
                 claim_token=server.host_token,
             )
-        return run_online_ui(address, chapter_map, claim_token=server.host_token)
+        # 自连失败时同样要能看到原因，而不是无提示地重开菜单。
+        return run_online_ui(
+            address,
+            chapter_map,
+            claim_token=server.host_token,
+            error_sink=error_sink,
+        )
     finally:
         server.stop()
 
@@ -884,8 +890,11 @@ def main(argv=None) -> int:
                     return 0
                 errors.clear()
                 try:
-                    code = launch_action(action, args.chapter, errors=errors)
-                except (ValueError, RuntimeError) as exc:
+                    code = launch_action(action, args.chapter, error_sink=errors)
+                except ValueError as exc:
+                    # 只接开局准备阶段的领域错误（BoardError / MenuError /
+                    # SessionError 等都继承 ValueError）；对局过程中的
+                    # runtime 错误（含 pygame.error）仍走外层退出逻辑。
                     errors.append(f"无法启动对局：{exc}")
                     code = 1
                 if code == 0:
