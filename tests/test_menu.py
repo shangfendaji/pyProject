@@ -60,6 +60,18 @@ def test_default_screen_is_menu_with_title_and_three_buttons():
         assert label in canvas.texts
 
 
+def test_menu_screen_shows_initial_error_from_failed_launch():
+    menu = MainMenu()
+    menu.error = "连接 Host 失败：目标计算机积极拒绝"
+    canvas = RecordingCanvas()
+
+    menu_module.render(canvas, menu)
+
+    assert "连接 Host 失败：目标计算机积极拒绝" in canvas.texts
+    for _, label in menu_module.MENU_BUTTONS:
+        assert label in canvas.texts
+
+
 def test_clicking_main_buttons_opens_each_flow():
     menu = MainMenu()
 

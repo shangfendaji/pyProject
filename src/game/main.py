@@ -629,11 +629,13 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
 _MENU_QUIT = object()
 
 
-def run_menu(*, pump=None, frames=None, fps=FPS):
+def run_menu(*, pump=None, frames=None, fps=FPS, error=None):
     """pygame 主菜单：三按钮 → MenuAction；关窗或主菜单页按 Esc 返回 None。
 
     `pump` / `frames` 与 `run_ui` 同义，是可注入的测试端口。菜单只负责收集
     开局参数，真正启动对局由 `launch_action` 接到既有入口。
+
+    `error` 用于开局失败后重开菜单时把上一轮的错误显示在首页底部。
     """
     pygame = _load_pygame()
     pygame.display.init()
@@ -643,6 +645,8 @@ def run_menu(*, pump=None, frames=None, fps=FPS):
     screen = pygame.display.set_mode((menu_module.WIDTH, menu_module.HEIGHT))
     canvas = ui_render.PygameCanvas(screen)
     menu = menu_module.MainMenu()
+    if error:
+        menu.error = error
     frame = 0
 
     try:
@@ -697,11 +701,14 @@ def _menu_key_text(pygame, event):
     return None
 
 
-def launch_action(action, chapter=DEFAULT_CHAPTER):
+def launch_action(action, chapter=DEFAULT_CHAPTER, *, error_sink=None):
     """把主菜单决定接到既有开局流程，与命令行共用同一套入口。
 
     图形模式已有大厅界面：进房后先画大厅（准备 / 开始），全员准备后 Host
     点开始时由服务器广播「对局开始」，然后进入对局界面。
+
+    `error_sink` 是可选列表：开房 / 连接失败时把错误文本写进去，供入口重开
+    菜单时显示，而不是让进程直接退出。
     """
     if action.kind == menu_module.ACTION_SINGLE:
         chapter_map = board.load_map(chapter)
@@ -710,11 +717,19 @@ def launch_action(action, chapter=DEFAULT_CHAPTER):
         return 0
     if action.kind == menu_module.ACTION_HOST:
         joined = host_game(
-            action.port, chapter=chapter, player_count=action.players, console=False
+            action.port,
+            chapter=chapter,
+            player_count=action.players,
+            console=False,
+            error_sink=error_sink,
         )
         return 0 if joined else 1
     if action.kind == menu_module.ACTION_JOIN:
-        joined = run_online_ui((action.host, action.port), board.load_map(chapter))
+        joined = run_online_ui(
+            (action.host, action.port),
+            board.load_map(chapter),
+            error_sink=error_sink,
+        )
         return 0 if joined else 1
     raise ValueError(f"未知开局方式：{action.kind}")
 
@@ -727,15 +742,23 @@ def run_online_ui(
     frames=None,
     client_factory=Client,
     claim_token=None,
+    error_sink=None,
 ):
-    """联机图形界面：连 Host、收发意图与广播；返回是否成功加入过房间。"""
+    """联机图形界面：连 Host、收发意图与广播；返回是否成功加入过房间。
+
+    连接失败时除了 print，还把错误写进 `error_sink`（若给出），让主菜单能把
+    失败原因显示出来而不是直接退进程。
+    """
     controller = RemoteController(chapter_map)
     try:
         controller.connect(
             address, client_factory=client_factory, claim_token=claim_token
         )
     except OSError as exc:
-        print(f"连接 Host 失败：{exc}")
+        message = f"连接 Host 失败：{exc}"
+        print(message)
+        if error_sink is not None:
+            error_sink.append(message)
         return False
     try:
         run_ui(controller, pump=pump, frames=frames)
@@ -752,6 +775,7 @@ def host_game(
     read=None,
     write=None,
     console=True,
+    error_sink=None,
 ):
     """开房：本机运行权威服务器，再以客户端身份加入自己的房间。"""
     chapter_map = board.load_map(chapter)
@@ -765,7 +789,10 @@ def host_game(
             reserve_host=True,
         ).start()
     except OSError as exc:
-        (write or print)(f"无法在端口 {port} 开房：{exc}")
+        message = f"无法在端口 {port} 开房：{exc}"
+        (write or print)(message)
+        if error_sink is not None:
+            error_sink.append(message)
         return False
     try:
         (write or print)(f"房间已开启，端口 {server.port}")
@@ -780,7 +807,13 @@ def host_game(
                 write=write or print,
                 claim_token=server.host_token,
             )
-        return run_online_ui(address, chapter_map, claim_token=server.host_token)
+        # 自连失败时同样要能看到原因，而不是无提示地重开菜单。
+        return run_online_ui(
+            address,
+            chapter_map,
+            claim_token=server.host_token,
+            error_sink=error_sink,
+        )
     finally:
         server.stop()
 
@@ -848,10 +881,24 @@ def main(argv=None) -> int:
 
     try:
         if sum(modes) == 0:
-            action = run_menu()
-            if action is None:
-                return 0
-            return launch_action(action, args.chapter)
+            # 菜单循环：开局失败（端口被占、连不上 Host）回到菜单显示错误，
+            # 而不是让窗口随进程一起消失。
+            errors = []
+            while True:
+                action = run_menu(error=errors[-1] if errors else None)
+                if action is None:
+                    return 0
+                errors.clear()
+                try:
+                    code = launch_action(action, args.chapter, error_sink=errors)
+                except ValueError as exc:
+                    # 只接开局准备阶段的 ValueError（BoardError / MenuError）。
+                    # SessionError / LobbyError / ClientError 都是 RuntimeError，
+                    # 与 pygame.error 一样走外层退出逻辑，不被误标成启动失败。
+                    errors.append(f"无法启动对局：{exc}")
+                    code = 1
+                if code == 0:
+                    return 0
 
         if args.single:
             chapter_map = board.load_map(args.chapter)

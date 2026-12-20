@@ -337,6 +337,49 @@ def test_run_menu_escape_on_main_screen_quits():
     assert main_module.run_menu(pump=pump, frames=10) is None
 
 
+def test_run_menu_shows_initial_error_from_failed_launch(monkeypatch):
+    seen = {}
+    real_render = menu_module.render
+
+    def recording_render(canvas, menu):
+        seen.setdefault("error", menu.error)
+        return real_render(canvas, menu)
+
+    monkeypatch.setattr(menu_module, "render", recording_render)
+    # 第一帧无事件，让菜单先渲染一次；第二帧 Esc 退出。
+    pump = scripted_pump([[], [key_event(pygame.K_ESCAPE)]])
+
+    message = "连接 Host 失败：目标计算机积极拒绝"
+    assert main_module.run_menu(pump=pump, frames=10, error=message) is None
+
+    assert seen["error"] == message
+
+
+def test_run_menu_reopens_after_quit_with_error(monkeypatch):
+    """第一次 run_menu 退出（pygame.quit）后，第二次仍能建窗并显示错误。"""
+    assert (
+        main_module.run_menu(
+            pump=scripted_pump([[key_event(pygame.K_ESCAPE)]]), frames=10
+        )
+        is None
+    )
+
+    seen = {}
+    real_render = menu_module.render
+
+    def recording_render(canvas, menu):
+        seen.setdefault("error", menu.error)
+        return real_render(canvas, menu)
+
+    monkeypatch.setattr(menu_module, "render", recording_render)
+    pump = scripted_pump([[], [key_event(pygame.K_ESCAPE)]])
+
+    message = "连接 Host 失败：目标计算机积极拒绝"
+    assert main_module.run_menu(pump=pump, frames=10, error=message) is None
+
+    assert seen["error"] == message
+
+
 def test_run_menu_escape_on_sub_screen_goes_back_to_menu():
     pump = scripted_pump(
         [

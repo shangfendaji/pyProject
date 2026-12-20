@@ -228,6 +228,9 @@ def render(canvas, menu):
             x, y, w, h = button_rects()[key]
             canvas.rect(x, y, w, h, BUTTON_COLOR, TEXT_COLOR)
             canvas.text(x + 130, y + 12, label, TEXT_COLOR, size=22)
+        # 开局失败后重开菜单时，把上一轮的错误留在首页底部。
+        if menu.error:
+            _draw_error(canvas, menu.error)
         return WIDTH, HEIGHT
 
     canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], TEXT_COLOR, size=24)
@@ -255,8 +258,13 @@ def render(canvas, menu):
     canvas.text(x + 52, y + 12, "返回", TEXT_COLOR, size=18)
 
     if menu.error:
-        canvas.text(MARGIN, HEIGHT - 30, menu.error, DANGER, size=14)
+        _draw_error(canvas, menu.error)
     return WIDTH, HEIGHT
+
+
+def _draw_error(canvas, error):
+    """把错误文本画在窗口底部；首页与参数页共用同一位置与样式。"""
+    canvas.text(MARGIN, HEIGHT - 30, error, DANGER, size=14)
 
 
 # ---- 输入（字符串按键，pygame 的名称在入口层映射）----
