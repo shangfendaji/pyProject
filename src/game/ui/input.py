@@ -30,11 +30,72 @@ def _inside(rect, x, y):
     return rx <= x < rx + rw and ry <= y < ry + rh
 
 
-def _move_intent(player, x, y):
+def _move_intent(player, x, y, chapter_map=None, view=None):
+    """点击地图点 → 相邻一格直接走；远程 → BFS 路径规划（允许跨过敌人/队友当中间格）。"""
     px, py = player.get("pos", [0, 0])
-    if abs(x - px) + abs(y - py) != 1:
+    if (px, py) == (x, y):
         return None
-    return {"type": "move", "path": [[x, y]]}
+    if abs(x - px) + abs(y - py) == 1:
+        return {"type": "move", "path": [[x, y]]}
+    if chapter_map is None or view is None:
+        return None
+    path = _find_path((px, py), (x, y), chapter_map, view)
+    if path is None:
+        return None
+    return {"type": "move", "path": path}
+
+
+def _find_path(start, goal, chapter_map, view):
+    """BFS 最短路径；活敌人和所有队友（含倒地）占格（GLOSSARY.md：实体独占一格），
+    死敌人尸体格不占格可停留，goal 必须空。"""
+    cells = chapter_map.cells
+    if start == goal:
+        return None
+    goal_cell = cells.get(goal)
+    if goal_cell is None or goal_cell.terrain == session_module.config.TERRAIN_BLOCKED:
+        return None
+    # 只有活敌人占格（PR #62 spec：死敌人尸体格不占格）
+    enemy_positions = {
+        tuple(e.get("pos")) for e in view.get("enemies", [])
+        if e.get("pos") and not e.get("down")
+    }
+    # 所有队友（含倒地）都占格：GLOSSARY.md L50「一个实体（玩家或敌人）独占一格」
+    # 倒地角色跳过行动但仍是实体，与 session._handle_move 保持一致。
+    player_positions = {
+        tuple(p.get("pos")) for p in view.get("players", [])
+    }
+    player_positions.discard(start)
+    occupied = enemy_positions | player_positions
+    if goal in occupied:
+        return None
+    from collections import deque
+    visited = {start: None}
+    queue = deque([start])
+    dirs = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+    while queue:
+        cur = queue.popleft()
+        if cur == goal:
+            break
+        for dx, dy in dirs:
+            nxt = (cur[0] + dx, cur[1] + dy)
+            if nxt in visited:
+                continue
+            cell = cells.get(nxt)
+            if cell is None:
+                continue
+            if cell.terrain == session_module.config.TERRAIN_BLOCKED:
+                continue
+            visited[nxt] = cur
+            queue.append(nxt)
+    if goal not in visited:
+        return None
+    path = []
+    cur = goal
+    while cur != start:
+        path.append([cur[0], cur[1]])
+        cur = visited[cur]
+    path.reverse()
+    return path
 
 
 def _player_action_intent(view, target_seat):
@@ -71,14 +132,23 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
     """鼠标点击 → 意图；点击未命中任何可操作目标时返回 None。
 
     给了 ``your_seat`` 且当前回合不是这张座位时，不产生任何意图。
+    PHASE_OVER 结束页按钮不受 your_seat 限制（所有玩家都能点返回菜单/退出）。
     """
     if layout is None:
         layout = render.layout_for_view(chapter_map, view)
-    if your_seat is not None and view.get("current_seat") != your_seat:
-        return None
     x, y = position
     phase = view.get("phase")
+
+    # 结束页两个按钮（render 把 rect 挂在 view 上）—— 不受 your_seat 限制
     if phase == session_module.PHASE_OVER:
+        if _inside(view.get("_over_menu_rect", (0, 0, 0, 0)), x, y):
+            return {"type": "over", "action": "to_menu"}
+        if _inside(view.get("_over_quit_rect", (0, 0, 0, 0)), x, y):
+            return {"type": "over", "action": "quit"}
+        return None
+
+    # 战斗/探索阶段：非当前座位玩家点地图不产生意图
+    if your_seat is not None and view.get("current_seat") != your_seat:
         return None
 
     # 结束回合按钮
@@ -120,36 +190,49 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
             return None
         if phase == session_module.PHASE_COMBAT:
             enemy = _enemy_at((tile_x, tile_y), view)
-            if enemy is None or not _attack_reachable(current, enemy, chapter_map):
-                return None
-            return {
-                "type": "action",
-                "action": "attack",
-                "target": enemy.get("index", 0),
-            }
-        return _move_intent(current, tile_x, tile_y)
+            if enemy is not None and _attack_reachable(current, enemy, chapter_map):
+                return {
+                    "type": "action",
+                    "action": "attack",
+                    "target": enemy.get("index", 0),
+                }
+            # 战斗阶段点空白格 → 移动（移动后不换人）
+            return _move_intent(current, tile_x, tile_y, chapter_map, view)
+        return _move_intent(current, tile_x, tile_y, chapter_map, view)
 
     return None
 
 
 def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
-    """键盘按键 → 意图；小写方向键 / WASD / e / enter。"""
+    """键盘按键 → 意图；小写方向键 / WASD / e / enter。
+
+    PHASE_OVER 结束页不受 your_seat 限制（所有玩家都能按 Esc/Enter）。
+    """
     if not isinstance(key, str):
         return None
     if layout is None:
         layout = render.layout_for_view(chapter_map, view)
-    if your_seat is not None and view.get("current_seat") != your_seat:
-        return None
     key = key.lower()
     phase = view.get("phase")
+
+    # 结束页：Esc = 退出，Enter = 返回主菜单 —— 不受 your_seat 限制
     if phase == session_module.PHASE_OVER:
+        if key == "escape":
+            return {"type": "over", "action": "quit"}
+        if key in ("enter", "return"):
+            return {"type": "over", "action": "to_menu"}
+        return None
+
+    # 战斗/探索阶段：非当前座位玩家按键不产生意图
+    if your_seat is not None and view.get("current_seat") != your_seat:
         return None
 
     if key in ("enter", "return"):
         return {"type": "end_turn"}
     if key == "e" and phase == session_module.PHASE_EXPLORE:
         return {"type": "action", "action": "investigate"}
-    if phase != session_module.PHASE_EXPLORE:
+    # 探索 + 战斗阶段都能移动（PR #59 v1.1.1 规则）
+    if phase not in (session_module.PHASE_EXPLORE, session_module.PHASE_COMBAT):
         return None
 
     delta = DIRECTION_DELTAS.get(key) or KEY_DELTAS.get(key)

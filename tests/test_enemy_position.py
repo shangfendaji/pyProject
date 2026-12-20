@@ -720,53 +720,59 @@ def test_game_session_rejects_attack_with_blocked_line_of_sight_as_session_error
 
 
 def test_explore_crossing_an_enemy_cell_costs_two_move_points():
+    """中间格跨过敌人花 2 点（固定），不叠加其下的困难地形。"""
     cells = grid(4, 1)
     hero = player(seat=1, x=0, y=0, weapon="长剑")
     blocker = enemy("杂兵", 1, 0)
     session = GameSession("chapter1", cells, [hero])
     session.enemies = [blocker]
+    session.move_points[hero.seat] = 4  # 4 - 敌人 2 - 普通终点 1 = 1
 
     result = session.step({"type": "move", "path": [[1, 0], [2, 0]]})
 
     assert (hero.x, hero.y) == (2, 0)
-    assert session.move_points[hero.seat] == 0  # 3 - 进入敌人格 2 - 普通格 1
+    assert session.move_points[hero.seat] == 1  # 4 - 敌人 2 - 普通 1 = 1
     assert (blocker.x, blocker.y) == (1, 0)
     assert result["players"][0]["pos"] == [2, 0]
     assert session.phase == PHASE_EXPLORE
 
 
 def test_enemy_cell_costs_two_even_when_its_terrain_is_difficult():
+    """敌人格成本固定 2，不叠加其下的困难地形。"""
     cells = grid(4, 1)
     cells[(1, 0)] = Cell(terrain=DIFFICULT)
     hero = player(seat=1, x=0, y=0, weapon="长剑")
     blocker = enemy("杂兵", 1, 0)
     session = GameSession("chapter1", cells, [hero])
     session.enemies = [blocker]
+    session.move_points[hero.seat] = 5  # 5 - 敌人 2 - 普通 1 = 2
 
     session.step({"type": "move", "path": [[1, 0], [2, 0]]})
 
     assert (hero.x, hero.y) == (2, 0)
-    assert session.move_points[hero.seat] == 0  # 敌人格固定 2，不叠加困难地形
+    assert session.move_points[hero.seat] == 2  # 敌人格固定 2，不叠加困难地形
 
 
 @pytest.mark.parametrize(
-    ("teammate_terrain", "remaining_move_points"),
-    [(config.TERRAIN_PASSABLE, 1), (DIFFICULT, 0)],
+    "teammate_terrain",
+    [config.TERRAIN_PASSABLE, DIFFICULT],
 )
-def test_explore_crossing_a_teammate_cell_pays_that_cells_terrain_cost(
-    teammate_terrain, remaining_move_points
-):
+def test_explore_crossing_a_teammate_cell_costs_one_fixed(teammate_terrain):
+    """中间格跨过队友按原地形耗力（PR #62 spec）：空地 1，困难地形 2。"""
     cells = grid(4, 1)
     cells[(1, 0)] = Cell(terrain=teammate_terrain)
     hero = player(seat=1, x=0, y=0, weapon="长剑")
     ally = player(seat=2, x=1, y=0, weapon="长剑")
     session = GameSession("chapter1", cells, [hero, ally])
+    session.move_points[hero.seat] = 3
 
     session.step({"type": "move", "path": [[1, 0], [2, 0]]})
 
     assert (hero.x, hero.y) == (2, 0)
     assert (ally.x, ally.y) == (1, 0)
-    assert session.move_points[hero.seat] == remaining_move_points
+    # 队友中间格耗力 = 按原地形（PR #62 spec）；终点普通格 1
+    expected = 3 - (2 if teammate_terrain == DIFFICULT else 1) - 1
+    assert session.move_points[hero.seat] == expected
 
 
 @pytest.mark.parametrize("occupant", ["enemy", "ally"])

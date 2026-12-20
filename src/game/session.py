@@ -93,7 +93,8 @@ class GameSession:
         return player
 
     def _start_turn(self):
-        """回合开始：重置当前玩家的移动力。"""
+        """回合开始：重置当前玩家的移动力，并清除本回合已行动标志。"""
+        self.acted = False
         player = self._current_player()
         if player is not None:
             self.move_points[player.seat] = player.move
@@ -208,8 +209,9 @@ class GameSession:
         if placed:
             self.phase = PHASE_COMBAT
             self.active_side = SIDE_PLAYERS
-            # 战斗阶段不移动，清掉探索阶段残留的移动力快照。
+            # 清空探索阶段残留的移动力快照，然后给当前触发者 fresh 移动力。
             self.move_points.clear()
+            self._start_turn()
         return spawn_log
 
     def _parse_spawn_entry(self, entry):
@@ -328,14 +330,18 @@ class GameSession:
 
     def _step_combat(self, intent):
         kind = intent.get("type")
+        if kind == "move":
+            return self._handle_move(intent)  # 移动不换人（可继续 attack）
         if kind == "action":
             player = self._require_current_player()
             action = intent.get("action")
+            if self.acted:
+                raise SessionError("本回合已行动，请先结束回合")
             if action == "attack":
                 return self._handle_attack(player, intent.get("target"))
             if action in ("heal", "revive"):
                 return self._handle_resolve(
-                    player, action, intent.get("target"), self._finish_combat_turn
+                    player, action, intent.get("target"), self._mark_acted
                 )
             raise SessionError(f"未知行动：{action}")
         if kind == "end_turn":
@@ -357,16 +363,27 @@ class GameSession:
         log = [f"{player.name} 攻击了 {enemy.name}"]
         if isinstance(detail, dict) and detail.get("log"):
             log.extend(detail["log"])
-        return self._finish_combat_turn(log)
+        self.acted = True
+        # 战斗可能在这次攻击后立刻结束（击杀 Boss）；此分支仍需保留
+        if self._check_combat_outcome(log):
+            return self._broadcast(log)
+        return self._broadcast(log)
 
     def _finish_combat_turn(self, log):
-        """玩家行动完换下一名存活玩家；全队行动完由敌人行动，再回到玩家侧。"""
+        """玩家显式结束回合：换下一名存活玩家；全队行动完由敌人行动，再回到玩家侧。"""
         if self._check_combat_outcome(log):
             return self._broadcast(log)
         if not self._advance_player_turn():
             self._run_enemy_round(log)
             if not self._check_combat_outcome(log):
                 self._begin_player_round()
+        return self._broadcast(log)
+
+    def _mark_acted(self, log):
+        """战斗阶段行动完成（攻击/治疗/复活）：标记本回合已行动，不自动换人。"""
+        self.acted = True
+        if self._check_combat_outcome(log):
+            return self._broadcast(log)
         return self._broadcast(log)
 
     def _advance_player_turn(self):
@@ -376,6 +393,7 @@ class GameSession:
             index = seats.index(self.current_seat)
             if index + 1 < len(seats):
                 self.current_seat = seats[index + 1]
+                self._start_turn()
                 return True
         self.current_seat = None
         return False
@@ -384,6 +402,7 @@ class GameSession:
         seats = sorted(player.seat for player in self.players if not player.down)
         self.current_seat = seats[0] if seats else None
         self.active_side = SIDE_PLAYERS
+        self._start_turn()
 
     def _run_enemy_round(self, log):
         """敌人侧行动：重置移动力 → 按需走 BFS 最短路径 → 每个存活敌人一次结算。"""
@@ -531,10 +550,11 @@ class GameSession:
             self._position(other) for other in self.players if other is not player
         }
         enemy_positions = {
-            (int(enemy.x), int(enemy.y))
-            for enemy in self.enemies
-            if enemy.x is not None and enemy.y is not None
+            (int(e.x), int(e.y))
+            for e in self.enemies
+            if e.x is not None and e.y is not None and not e.down
         }
+        # 只有活敌人占格（PR #62 spec：死敌人尸体格不占格、可停留）
         occupied |= enemy_positions
         cost = 0
         position = self._position(player)
@@ -552,10 +572,10 @@ class GameSession:
                 if index == last_index:
                     raise SessionError(f"目标格已被占据：{target}")
                 if target in enemy_positions:
-                    # 敌人格对玩家视作困难地形，可越过但不能停留。
+                    # 活敌人中间格：困难地形价 2 点（PR #62 spec）
                     step_cost = 2
                 else:
-                    # 队友格可越过，按原地形消耗移动力。
+                    # 队友中间格按原地形耗力（PR #62 spec）
                     step_cost = 2 if cell.terrain == config.TERRAIN_DIFFICULT else 1
             else:
                 step_cost = 2 if cell.terrain == config.TERRAIN_DIFFICULT else 1
@@ -610,6 +630,7 @@ class GameSession:
         return {
             "seat": player.seat,
             "name": player.name,
+            "role": player.role,
             "pos": list(self._position(player)),
             "hp": player.hp,
             "max_hp": player.max_hp,

@@ -53,16 +53,17 @@ def test_click_adjacent_tile_returns_move_intent():
     assert intent == {"type": "move", "path": [[1, 0]]}
 
 
-def test_click_non_adjacent_tile_returns_none():
+def test_click_non_adjacent_tile_plans_path():
+    """远程点击非相邻格子 → BFS 规划路径（不再是 None）。"""
     _, chapter_map, view = SnapshotFactory.explore()
     layout = render.make_layout(chapter_map)
 
-    assert (
-        input_module.handle_click(
-            tile_center(layout, 5, 5), view, chapter_map, layout=layout
-        )
-        is None
+    intent = input_module.handle_click(
+        tile_center(layout, 5, 5), view, chapter_map, layout=layout
     )
+    assert intent["type"] == "move"
+    assert len(intent["path"]) > 1  # 多步路径
+    assert intent["path"][-1] == [5, 5]
 
 
 def test_arrow_and_wasd_keys_move_based_on_current_player():
@@ -124,7 +125,8 @@ def test_click_teammate_heal_or_revive_but_not_current_player():
     assert click_player_row(2) == {"type": "action", "action": "revive", "target": 3}
 
 
-def test_click_enemy_row_attacks_in_combat_and_map_clicks_do_nothing():
+def test_click_enemy_row_attacks_in_combat_and_map_clicks_move():
+    """战斗阶段：面板点敌人 → attack；地图点空白格 → move（PR #59 v1.1.1）。"""
     chapter_map = load_map("chapter1")
     view = {
         "type": "broadcast",
@@ -140,12 +142,12 @@ def test_click_enemy_row_attacks_in_combat_and_map_clicks_do_nothing():
                 "pos": [0, 0],
                 "hp": 24,
                 "max_hp": 24,
-                "move_points": 0,
+                "move_points": 3,
                 "downed": False,
             }
         ],
         "enemies": [
-            {"index": 0, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False},
+            {"index": 0, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False, "pos": [3, 0]},
             {"index": 1, "name": "杂兵", "hp": 8, "max_hp": 8, "boss": False, "down": False},
         ],
         "log": [],
@@ -159,13 +161,14 @@ def test_click_enemy_row_attacks_in_combat_and_map_clicks_do_nothing():
         "action": "attack",
         "target": 1,
     }
-    assert (
-        input_module.handle_click(
-            tile_center(layout, 1, 0), view, chapter_map, layout=layout
-        )
-        is None
+    # 战斗阶段点空白格 → move（不再是 None）
+    result = input_module.handle_click(
+        tile_center(layout, 1, 0), view, chapter_map, layout=layout
     )
-    assert input_module.handle_key("right", view, chapter_map) is None
+    assert result["type"] == "move"
+    assert result["path"] == [[1, 0]]
+    # 战斗阶段 WASD 也能 move（同 view，move_points=3）
+    assert input_module.handle_key("d", view, chapter_map, layout=layout)["type"] == "move"
     assert input_module.handle_key("enter", view, chapter_map) == {
         "type": "end_turn"
     }
@@ -357,6 +360,7 @@ def test_combat_attack_and_heal_intents_work_with_real_session():
     assert attack == {"type": "action", "action": "attack", "target": 0}
     game_session.step(attack)
     assert game_session.enemies[0].hp <= 8
+    game_session.step({"type": "end_turn"})
 
     player_row = render.player_row_rect(0, layout)
     heal = input_module.handle_click(

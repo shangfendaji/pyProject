@@ -456,3 +456,25 @@ def test_run_menu_returns_none_when_frames_run_out():
     pump = scripted_pump([])
 
     assert main_module.run_menu(pump=pump, frames=3) is None
+
+
+# ---- 结束页 to_menu 返回主菜单（issue #44）----
+
+
+def test_run_ui_returns_to_menu_when_over_action_is_set():
+    """run_ui 检测到 controller._over_action == "to_menu" 时返回 "to_menu"。"""
+    chapter_map = board.load_map("chapter1")
+    session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    session.phase = session_module.PHASE_OVER
+    session.outcome = session_module.OUTCOME_WIN
+    controller = main_module.LocalController(session, chapter_map)
+    controller.view = session.snapshot()
+
+    # Enter 键在 PHASE_OVER 阶段触发 "to_menu"
+    pump = scripted_pump(
+        [[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r")]]
+    )
+
+    result = main_module.run_ui(controller, pump=pump, frames=5)
+
+    assert result == "to_menu"
