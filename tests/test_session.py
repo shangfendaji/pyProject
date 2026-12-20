@@ -33,7 +33,7 @@ class FakeEventEngine:
         self.results = results or {}
         self.calls = []
 
-    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+    def run(self, event_id, *, trigger=None, party=None, consumed=None, flags=None):
         self.calls.append({"event_id": event_id, "trigger": trigger, "party": party})
         if consumed is not None and event_id in consumed:
             return None
@@ -46,7 +46,7 @@ class FakeEventEngine:
 
 
 class ExplodingEventEngine(FakeEventEngine):
-    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+    def run(self, event_id, *, trigger=None, party=None, consumed=None, flags=None):
         self.calls.append({"event_id": event_id, "trigger": trigger, "party": party})
         raise RuntimeError("事件结算失败")
 

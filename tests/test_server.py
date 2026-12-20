@@ -42,7 +42,7 @@ class StubResolver:
 class StubCombatEventEngine:
     """事件桩：调查即触发一场遭遇战，签名与 EventEngine.run 一致。"""
 
-    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+    def run(self, event_id, *, trigger=None, party=None, consumed=None, flags=None):
         return EventResult(
             event_id=event_id,
             title=event_id,

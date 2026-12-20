@@ -44,6 +44,7 @@ class EventResult:
     #   2) {"name": "Boss", "position": [x, y]}  —— 敌种名 + 指定出场坐标
     # event.py 仅校验 position 是 2 个整数列表；越界/阻挡由消费侧判定
     consumed: bool = True                                        # once 事件执行后标记消耗
+    flags_set: list[str] = field(default_factory=list)          # 本次事件应打的 flag 列表
 
 
 class EventEngine:
@@ -93,6 +94,32 @@ class EventEngine:
     def _default_once(definition: dict[str, Any]) -> bool:
         return definition.get("once", True)
 
+    @staticmethod
+    def _normalize_flag_list(value: Any) -> list[str]:
+        """把 'flag' 或 ['a','b'] 统一成 list[str]；None 或非法返回空列表。"""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list):
+            return [f for f in value if isinstance(f, str) and f]
+        return []
+
+    def _check_flag_gated(
+        self, definition: dict[str, Any], flags: set[str] | None
+    ) -> bool:
+        """检查 flag_gated 前置条件是否满足；无 gated 或 flags=None → 视为满足。"""
+        gated = self._normalize_flag_list(definition.get("flag_gated"))
+        if not gated:
+            return True
+        if flags is None:
+            return False
+        return all(f in flags for f in gated)
+
+    def _collect_top_level_flags(self, definition: dict[str, Any]) -> list[str]:
+        """收集事件定义顶层的 flag_set。"""
+        return self._normalize_flag_list(definition.get("flag_set"))
+
     def run(
         self,
         event_id: str,
@@ -100,16 +127,22 @@ class EventEngine:
         trigger: PlayerCharacter | None = None,
         party: list[PlayerCharacter] | None = None,
         consumed: set[str] | None = None,
+        flags: set[str] | None = None,
     ) -> EventResult | None:
         """执行事件并落地状态（HP 增减、consumed 标记）。
 
         once 事件若已在 consumed 集合中则返回 None。
+        flag_gated 条件不满足时也返回 None。
         事件执行后，EventEngine 会直接调用 PlayerCharacter.heal / take_damage，
         并将 event_id 写入 consumed 集合（若 once=True 且集合非 None）。
+        EventEngine **只读**外部传入的 flags；flag_set 产出由消费侧落地。
         """
         definition = self.get(event_id)
         once = self._default_once(definition)
         if once and consumed is not None and event_id in consumed:
+            return None
+
+        if not self._check_flag_gated(definition, flags):
             return None
 
         party = party or []
@@ -214,6 +247,7 @@ class EventEngine:
             message=effect.get("message", ""),
             spawn_request={"enemies": normalized},
             consumed=self._default_once(definition),
+            flags_set=self._collect_top_level_flags(definition),
         )
 
     def _run_reward(
@@ -253,6 +287,7 @@ class EventEngine:
             heal=heal,
             grant_weapon=grant,
             consumed=self._default_once(definition),
+            flags_set=self._collect_top_level_flags(definition),
         )
 
     def _run_trap(
@@ -274,6 +309,7 @@ class EventEngine:
             message=effect.get("message", ""),
             damage=dmg,
             consumed=self._default_once(definition),
+            flags_set=self._collect_top_level_flags(definition),
         )
 
     # check 属性名 -> PlayerCharacter 上实际属性的映射
@@ -316,6 +352,10 @@ class EventEngine:
             if "damage" in branch:
                 dmg[trigger.seat] = branch["damage"]
 
+        top_flags = self._collect_top_level_flags(definition)
+        branch_flags = self._normalize_flag_list(branch.get("flag_set"))
+        all_flags = top_flags + branch_flags
+
         return EventResult(
             event_id=event_id,
             title=title,
@@ -324,6 +364,7 @@ class EventEngine:
             heal=heal,
             damage=dmg,
             consumed=self._default_once(definition),
+            flags_set=all_flags,
         )
 
     # ---- 便捷查询 ----

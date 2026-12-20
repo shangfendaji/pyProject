@@ -57,7 +57,7 @@ class SpawnEngine:
         self.entries = list(entries)
         self.calls = 0
 
-    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+    def run(self, event_id, *, trigger=None, party=None, consumed=None, flags=None):
         self.calls += 1
         return EventResult(
             event_id=event_id,

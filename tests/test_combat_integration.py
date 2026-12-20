@@ -39,7 +39,7 @@ class OneEncounterEngine:
         self.enemies = list(enemies)
         self.calls = []
 
-    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+    def run(self, event_id, *, trigger=None, party=None, consumed=None, flags=None):
         if consumed is not None and event_id in consumed:
             return None
         self.calls.append(event_id)

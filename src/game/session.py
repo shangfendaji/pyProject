@@ -73,6 +73,7 @@ class GameSession:
         # 移动力与事件消耗由状态机持有，不写进 PlayerCharacter 的持久字段。
         self.move_points = {}
         self.consumed_events = set()
+        self.event_flags: set[str] = set()
 
         self.current_seat = min(
             (player.seat for player in self.players if not player.down),
@@ -149,9 +150,13 @@ class GameSession:
             trigger=player,
             party=self.players,
             consumed=self.consumed_events,
+            flags=self.event_flags,
         )
         if result is None:
-            raise SessionError(f"事件已结算过：{cell.event_id}")
+            raise SessionError(f"事件不可用（已结算或未解锁）：{cell.event_id}")
+
+        for f in result.flags_set:
+            self.event_flags.add(f)
 
         log = [f"{player.name} 调查了 {position}"]
         if result.message:
