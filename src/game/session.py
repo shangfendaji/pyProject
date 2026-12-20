@@ -552,9 +552,9 @@ class GameSession:
         enemy_positions = {
             (int(e.x), int(e.y))
             for e in self.enemies
-            if e.x is not None and e.y is not None
+            if e.x is not None and e.y is not None and not e.down
         }
-        # 敌人无论存活与否都占格（PR #62 spec）
+        # 只有活敌人占格（PR #62 spec：死敌人尸体格不占格、可停留）
         occupied |= enemy_positions
         cost = 0
         position = self._position(player)
@@ -572,7 +572,7 @@ class GameSession:
                 if index == last_index:
                     raise SessionError(f"目标格已被占据：{target}")
                 if target in enemy_positions:
-                    # 敌人（活+死）中间格统一 2 点（困难地形价）
+                    # 活敌人中间格：困难地形价 2 点（PR #62 spec）
                     step_cost = 2
                 else:
                     # 队友中间格按原地形耗力（PR #62 spec）

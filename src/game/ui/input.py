@@ -46,17 +46,17 @@ def _move_intent(player, x, y, chapter_map=None, view=None):
 
 
 def _find_path(start, goal, chapter_map, view):
-    """BFS 最短路径；敌人（活+死）和队友都占格（PR #62 spec），只能当中间格通过，goal 必须空。"""
+    """BFS 最短路径；活敌人和队友占格（PR #62 spec），死敌人尸体格不占格可停留，goal 必须空。"""
     cells = chapter_map.cells
     if start == goal:
         return None
     goal_cell = cells.get(goal)
     if goal_cell is None or goal_cell.terrain == session_module.config.TERRAIN_BLOCKED:
         return None
-    # 敌人无论存活与否都占格（PR #62 spec）
+    # 只有活敌人占格（PR #62 spec：死敌人尸体格不占格）
     enemy_positions = {
         tuple(e.get("pos")) for e in view.get("enemies", [])
-        if e.get("pos")
+        if e.get("pos") and not e.get("down")
     }
     player_positions = {
         tuple(p.get("pos")) for p in view.get("players", [])
