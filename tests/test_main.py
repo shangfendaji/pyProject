@@ -542,3 +542,50 @@ def test_remote_on_started_marks_lobby_started_and_keeps_seat():
     assert controller.lobby_view["started"] is True
     assert controller.seat == 2
     assert controller.notice == "对局开始"
+
+
+# ---- 结束页 to_menu：launch_action 透传 + main() 菜单循环重开 ----
+
+
+def test_launch_action_passes_through_to_menu(monkeypatch):
+    """run_ui 返回 "to_menu" 时，launch_action 也返回 "to_menu"（不是 0）。"""
+
+    def fake_run_ui(controller):
+        return "to_menu"
+
+    monkeypatch.setattr(main_module, "run_ui", fake_run_ui)
+
+    result = main_module.launch_action(menu_action(menu_module.ACTION_SINGLE, players=1))
+
+    assert result == "to_menu"
+
+
+def test_main_menu_loop_continues_on_to_menu_then_exits(monkeypatch):
+    """main() 菜单循环：launch_action 返回 "to_menu" → continue 重开菜单；
+    第二次 launch_action 返回 0 → 正常退出。
+    """
+    menu_calls = []
+    launch_calls = []
+
+    def fake_run_menu(**kwargs):
+        menu_calls.append(kwargs)
+        return menu_action(menu_module.ACTION_SINGLE, players=1)
+
+    def fake_launch_action(action, chapter=main_module.DEFAULT_CHAPTER, error_sink=None):
+        launch_calls.append((action, chapter))
+        if len(launch_calls) == 1:
+            return "to_menu"  # 第一次：对局结束选 "返回主菜单"
+        return 0  # 第二次：正常关窗
+
+    monkeypatch.setattr(main_module, "run_menu", fake_run_menu)
+    monkeypatch.setattr(main_module, "launch_action", fake_launch_action)
+
+    code = main_module.main([])
+
+    # run_menu 被调用了 2 次（第一次开局 → to_menu 重开 → 第二次开局 → 正常关窗）
+    assert len(menu_calls) == 2
+    # 第二次菜单不应显示错误（to_menu 不是启动失败）
+    assert menu_calls[1].get("error") is None
+    # launch_action 被调用了两次（第二次返回 0 → main 正常 return）
+    assert len(launch_calls) == 2
+    assert code == 0

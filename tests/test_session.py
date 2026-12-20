@@ -604,3 +604,104 @@ def test_state_machine_imports_neither_pygame_nor_socket():
 
     assert "import pygame" not in source
     assert "import socket" not in source
+
+
+# ---- PR #62 验收 9：死敌人尸体格 / 活敌人中间格回归（_handle_move 层）----
+
+
+def _set_up_dead_enemy_game():
+    """进入战斗并把敌人摆到指定格子，返回 (game, enemy)。
+
+    使用 start_combat 默认的 3x3 地图，玩家在 (0,0)，敌人后续手动挪到目标格。
+    """
+    resolver = ScriptedResolver()
+    game = start_combat(["杂兵"], [make_player(seat=1, x=0, y=0)], resolver)
+    return game, game.enemies[0]
+
+
+def test_dead_enemy_cell_on_normal_terrain_costs_one():
+    """尸体格是普通地形：走上去耗 1 点。"""
+    game, enemy = _set_up_dead_enemy_game()
+    enemy.x, enemy.y = 0, 1
+    enemy.hp = 0  # 倒地：down=True
+
+    before = game.move_points[1]
+    game.step({"type": "move", "path": [[0, 1]]})
+    after = game.move_points[1]
+
+    assert before - after == 1
+    assert (game.players[0].x, game.players[0].y) == (0, 1)
+
+
+def test_dead_enemy_cell_on_difficult_terrain_costs_two():
+    """尸体格是困难地形：走上去耗 2 点（按地形原价计）。"""
+    cells = make_cells(5, 5)
+    cells[(0, 0)] = session_module.Cell(event_id="ambush-01")
+    cells[(0, 1)] = session_module.Cell(terrain=config.TERRAIN_DIFFICULT)
+    engine = FakeEventEngine(
+        {
+            "ambush-01": EventResult(
+                event_id="ambush-01",
+                title="伏击",
+                kind="combat",
+                spawn_request={"enemies": ["杂兵"]},
+            )
+        }
+    )
+    resolver = ScriptedResolver()
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[make_player(seat=1, x=0, y=0)],
+        event_engine=engine,
+        resolver=resolver,
+    )
+    game.step({"type": "action", "action": "investigate"})
+
+    enemy = game.enemies[0]
+    enemy.x, enemy.y = 0, 1
+    enemy.hp = 0
+
+    before = game.move_points[1]
+    game.step({"type": "move", "path": [[0, 1]]})
+    after = game.move_points[1]
+
+    assert before - after == 2
+    assert (game.players[0].x, game.players[0].y) == (0, 1)
+
+
+def test_dead_enemy_cell_is_valid_destination():
+    """路径终点是死敌人尸体格：不报错，成功到达。"""
+    game, enemy = _set_up_dead_enemy_game()
+    enemy.x, enemy.y = 2, 0  # 玩家走两步就能到
+    enemy.hp = 0
+
+    game.step({"type": "move", "path": [[1, 0], [2, 0]]})
+
+    assert (game.players[0].x, game.players[0].y) == (2, 0)
+
+
+def test_live_enemy_at_destination_raises_session_error():
+    """路径终点是活敌人 → SessionError。"""
+    game, enemy = _set_up_dead_enemy_game()
+    enemy.x, enemy.y = 1, 0
+    enemy.hp = 5  # 保持活
+
+    with pytest.raises(SessionError, match="目标格已被占据"):
+        game.step({"type": "move", "path": [[1, 0]]})
+
+
+def test_crossing_live_enemy_in_between_costs_two():
+    """活敌人中间格：固定耗 2 点（不是普通地形 1 点）。"""
+    game, enemy = _set_up_dead_enemy_game()
+    enemy.x, enemy.y = 1, 0
+    enemy.hp = 5  # 保持活
+
+    before = game.move_points[1]
+    # 玩家走 (0,0) → (1,0)（活敌人格，中间格但活敌人中间格固定 2 点）→ 不对，(1,0) 是终点！
+    # 应该让活敌人在中间，终点在更远：(0,0) → (1,0)（活敌人中间格，固定2）→ (2,0)（普通地形1）
+    game.step({"type": "move", "path": [[1, 0], [2, 0]]})
+    after = game.move_points[1]
+
+    assert before - after == 3  # 活敌人中间格 2 + 普通地形 1
+    assert (game.players[0].x, game.players[0].y) == (2, 0)
