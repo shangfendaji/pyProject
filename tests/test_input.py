@@ -584,35 +584,30 @@ def test_lobby_host_start_requires_can_start_and_host_seat():
 # ---- v1.3：撤离点上的 e 键 ----
 
 
-def make_explore_view(seat=1, pos=(12, 1), phase=session.PHASE_EXPLORE):
+def explore_view(pos):
+    """真实（旧版）快照基础上只移动当前玩家，避免手写快照形状。"""
+    _, chapter_map, view = SnapshotFactory.explore()
+    view["players"][0]["pos"] = list(pos)
+    return chapter_map, view
+
+
+def evacuated_player(seat, name, pos=None):
+    """v1.3 快照里可能的已撤离玩家：evacuated=True 且 pos=None（或旧坐标）。"""
     return {
-        "type": "broadcast",
-        "chapter": "chapter1",
-        "phase": phase,
-        "side": session.SIDE_PLAYERS,
-        "current_seat": seat,
-        "outcome": None,
-        "players": [
-            {
-                "seat": 1,
-                "name": "玩家1",
-                "pos": list(pos),
-                "hp": 24,
-                "max_hp": 24,
-                "move_points": 3,
-                "downed": False,
-                "evacuated": False,
-                "range": 1,
-            }
-        ],
-        "enemies": [],
-        "log": [],
+        "seat": seat,
+        "name": name,
+        "pos": list(pos) if pos is not None else None,
+        "hp": 10,
+        "max_hp": 24,
+        "move_points": 0,
+        "downed": False,
+        "evacuated": True,
+        "range": 1,
     }
 
 
 def test_e_on_exit_point_returns_evacuate_intent():
-    chapter_map = load_map("chapter1")
-    view = make_explore_view(pos=(12, 1))
+    chapter_map, view = explore_view((12, 1))
 
     assert input_module.handle_key("e", view, chapter_map) == {
         "type": "action",
@@ -621,9 +616,7 @@ def test_e_on_exit_point_returns_evacuate_intent():
 
 
 def test_e_on_event_tile_returns_investigate_intent():
-    chapter_map = load_map("chapter1")
-    # (8, 6) 是 E_003 事件所在格，不是撤离点。
-    view = make_explore_view(pos=(8, 6))
+    chapter_map, view = explore_view((8, 6))
 
     assert input_module.handle_key("e", view, chapter_map) == {
         "type": "action",
@@ -632,8 +625,7 @@ def test_e_on_event_tile_returns_investigate_intent():
 
 
 def test_e_on_plain_tile_returns_none():
-    chapter_map = load_map("chapter1")
-    view = make_explore_view(pos=(2, 2))
+    chapter_map, view = explore_view((2, 2))
 
     assert input_module.handle_key("e", view, chapter_map) is None
 
@@ -642,9 +634,8 @@ def test_evacuate_wins_when_tile_is_both_exit_and_event():
     """撤离点优先于调查（撤离点格按 GLOSSARY 永远不带调查点，这里只锁优先级）。"""
     from game.board import Cell, MARKER_EXIT
 
-    chapter_map = load_map("chapter1")
+    chapter_map, view = explore_view((12, 1))
     chapter_map.cells[(12, 1)] = Cell(event_id="E_TEST", markers=(MARKER_EXIT,))
-    view = make_explore_view(pos=(12, 1))
 
     assert input_module.handle_key("e", view, chapter_map) == {
         "type": "action",
@@ -652,23 +643,10 @@ def test_evacuate_wins_when_tile_is_both_exit_and_event():
     }
 
 
-def test_evacuated_player_does_not_block_bfs_or_can_be_healed():
-    chapter_map = load_map("chapter1")
-    view = make_explore_view(seat=1, pos=(0, 0))
+def test_evacuated_player_does_not_block_bfs_and_is_not_a_heal_target():
+    chapter_map, view = explore_view((0, 0))
     # 已撤离玩家即使快照还留着旧坐标，也不占格（这里旧坐标 (2,1) 是可达目标格）。
-    view["players"].append(
-        {
-            "seat": 2,
-            "name": "玩家2",
-            "pos": [2, 1],
-            "hp": 10,
-            "max_hp": 24,
-            "move_points": 0,
-            "downed": False,
-            "evacuated": True,
-            "range": 1,
-        }
-    )
+    view["players"].append(evacuated_player(2, "玩家2", pos=(2, 1)))
     layout = render.layout_for_view(chapter_map, view)
 
     intent = input_module.handle_click(
@@ -693,21 +671,9 @@ def test_evacuated_player_does_not_block_bfs_or_can_be_healed():
 
 def test_snapshot_with_evacuated_player_pos_none_routes_input():
     """真实 v1.3 快照：已撤离玩家 pos=None，输入层不崩（渲染用例在 test_render）。"""
-    chapter_map = load_map("chapter1")
-    view = make_explore_view(seat=1, pos=(12, 1))
-    view["players"].append(
-        {
-            "seat": 2,
-            "name": "玩家2",
-            "pos": None,
-            "hp": 10,
-            "max_hp": 24,
-            "move_points": 0,
-            "downed": False,
-            "evacuated": True,
-            "range": 1,
-        }
-    )
+    chapter_map, view = explore_view((12, 1))
+    view["players"].append(evacuated_player(2, "玩家2", pos=None))
+
     assert input_module.handle_key("e", view, chapter_map) == {
         "type": "action",
         "action": "evacuate",

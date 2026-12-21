@@ -31,11 +31,8 @@ def _inside(rect, x, y):
 
 
 def _player_position(player):
-    """玩家的占格坐标；已撤离（pos=None）时返回 None。"""
-    pos = player.get("pos", [0, 0])
-    if pos is None:
-        return None
-    return (pos[0], pos[1])
+    """玩家的占格坐标；已撤离（evacuated）或缺坐标时返回 None。"""
+    return render.player_tile(player)
 
 
 def _move_intent(player, x, y, chapter_map=None, view=None):
@@ -74,7 +71,6 @@ def _find_path(start, goal, chapter_map, view):
     # 倒地角色跳过行动但仍是实体，与 session._handle_move 保持一致。
     player_positions = {
         _player_position(p) for p in view.get("players", [])
-        if not p.get("evacuated")
     }
     player_positions.discard(None)
     player_positions.discard(start)
@@ -252,7 +248,7 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
         cell = chapter_map.cell_at(*position)
         # 撤离优先于调查：撤离点格 → evacuate，调查点格 → investigate；
         # 撤离点格永远不带调查点（GLOSSARY / yefan spec），判断顺序只是保险。
-        if position in chapter_map.exit_points:
+        if position in render.exit_tiles(chapter_map):
             return {"type": "action", "action": "evacuate"}
         if cell is not None and cell.event_id:
             return {"type": "action", "action": "investigate"}

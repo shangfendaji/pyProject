@@ -630,6 +630,38 @@ def test_exit_point_tile_draws_exit_marker():
     )
 
 
+def test_exit_marker_stays_visible_when_player_stands_on_exit_tile():
+    chapter_map = load_map("chapter1")
+    exit_x, exit_y = chapter_map.exit_points[0]
+    view = make_view(players=[make_player(1, "玩家1", pos=(exit_x, exit_y))])
+    canvas = RecordingCanvas()
+
+    layout = render.render(canvas, view, chapter_map)
+
+    texts = [text for text, _x, _y, _size in canvas.texts]
+    # 角标在玩家之后绘制，玩家站在撤离点格上时也不会盖住 E。
+    assert texts.index("E") > texts.index("玩家1")
+    tile_x = layout.map_x + exit_x * layout.tile_size
+    tile_y = layout.map_y + exit_y * layout.tile_size
+    assert any(
+        fill == render.EXIT_BADGE_COLOR
+        and tile_x <= x < tile_x + layout.tile_size
+        and tile_y <= y < tile_y + layout.tile_size
+        for x, y, _w, _h, fill, _outline in canvas.rects
+    )
+
+
+def test_exit_tiles_include_marker_only_cells():
+    """通过 exit_tiles 统一「render 画 E」与「按 e 撤离」的判定来源。"""
+    from game.board import Cell, MARKER_EXIT
+
+    chapter_map = load_map("chapter1")
+    chapter_map.cells[(0, 0)] = Cell(markers=(MARKER_EXIT,))
+
+    assert (0, 0) in render.exit_tiles(chapter_map)
+    assert (12, 1) in render.exit_tiles(chapter_map)
+
+
 def test_evacuated_player_is_not_drawn_on_map_but_shown_in_panel():
     chapter_map = load_map("chapter1")
     view = make_view(

@@ -210,13 +210,32 @@ def player_attack_range(player):
     return int(player.get("range", 1) or 1)
 
 
+def player_tile(player):
+    """玩家在地图上的占格；已撤离（evacuated）或缺坐标时返回 None。"""
+    if player.get("evacuated"):
+        return None
+    pos = player.get("pos", [0, 0])
+    if pos is None:
+        return None
+    return (pos[0], pos[1])
+
+
+def exit_tiles(chapter_map):
+    """撤离点格集合：地图数据（exit_points）与格子标记（MARKER_EXIT）的并集。"""
+    return set(chapter_map.exit_points) | {
+        position
+        for position, cell in chapter_map.cells.items()
+        if board_module.MARKER_EXIT in cell.markers
+    }
+
+
 def can_reach_tile(player, chapter_map, point):
     """该玩家能否攻击到 point：射程 + （远程）视线，复用 combat 的判定。"""
-    pos = player.get("pos")
-    if pos is None:
+    position = player_tile(player)
+    if position is None:
         return False
     return in_range_and_sight(
-        (pos[0], pos[1]), point, player_attack_range(player), chapter_map.cells
+        position, point, player_attack_range(player), chapter_map.cells
     )
 
 
@@ -237,20 +256,16 @@ def attack_tiles(view, chapter_map):
 def _draw_map(canvas, chapter_map, view, layout: Layout):
     players_by_pos = {}
     for player in view.get("players", []):
-        if player.get("evacuated"):
-            # 已撤离玩家离场：不画在地图上（v1.3）。
-            continue
-        pos = player.get("pos", [0, 0])
-        # 旧快照缺坐标时按 (0,0) 兜底，避免崩溃。
-        if pos is None:
-            continue
-        players_by_pos.setdefault((pos[0], pos[1]), []).append(player)
+        position = player_tile(player)
+        if position is not None:
+            players_by_pos.setdefault(position, []).append(player)
     enemies_by_pos = {}
     for enemy in view.get("enemies", []):
         pos = enemy.get("pos")
         if pos is not None:
             enemies_by_pos.setdefault((pos[0], pos[1]), []).append(enemy)
     highlight = attack_tiles(view, chapter_map)
+    exits = exit_tiles(chapter_map)
 
     for (x, y), cell in chapter_map.cells.items():
         rx, ry, rw, rh = _tile_rect(x, y, layout)
@@ -262,7 +277,7 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
             canvas.text(rx + 13, ry + 11, "?", ACCENT, size=20)
         for row, marker in enumerate(cell.markers):
             if marker == board_module.MARKER_EXIT:
-                # 撤离点用右下角醒目的绿色角标绘制，见下。
+                # 撤离点用绿色 E 角标单独绘制（画在玩家之上，避免被站上去的玩家盖住）。
                 continue
             canvas.text(
                 rx + 4,
@@ -271,13 +286,6 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 MUTED,
                 size=12,
             )
-        if (
-            (x, y) in chapter_map.exit_points
-            or board_module.MARKER_EXIT in cell.markers
-        ):
-            badge_x, badge_y = rx + rw - 24, ry + 4
-            canvas.rect(badge_x, badge_y, 20, 20, EXIT_BADGE_COLOR, None)
-            canvas.text(badge_x + 5, badge_y + 2, "E", (255, 255, 255), size=14)
         players = players_by_pos.get((x, y), [])
         for index, player in enumerate(players):
             # 同格多人时错开叠放，保证每个人都与站位可见。
@@ -314,6 +322,15 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 enemy.get("name", "?"),
                 (255, 255, 255),
                 size=12,
+            )
+        if (x, y) in exits:
+            # 撤离点角标最后画：即使玩家站在撤离点格上也清晰可见。
+            badge_x, badge_y = rx + rw - 24, ry + 4
+            canvas.rect(badge_x, badge_y, 20, 20, EXIT_BADGE_COLOR, None)
+            canvas.text(
+                badge_x + 5, badge_y + 2,
+                MARKER_SYMBOLS[board_module.MARKER_EXIT],
+                (255, 255, 255), size=14,
             )
 
 
