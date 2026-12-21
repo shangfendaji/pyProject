@@ -321,15 +321,28 @@ class LocalController:
         self.chapter_map = chapter_map
         self.view = session.snapshot()
         self.notice = ""
+        self.expanded_cards = set()
 
     def dispatch(self, intent):
         if intent is None:
+            return
+        if intent.get("type") == "ui":
+            self._handle_ui_intent(intent)
             return
         self.notice = ""
         try:
             self.view = self.session.step(intent)
         except SessionError as exc:
             self.notice = f"非法操作：{exc}"
+
+    def _handle_ui_intent(self, intent):
+        """纯界面动作（如展开/收起信息卡）：只改本地状态，不进状态机。"""
+        if intent.get("action") == "toggle_card":
+            seat = intent.get("seat")
+            if seat in self.expanded_cards:
+                self.expanded_cards.discard(seat)
+            else:
+                self.expanded_cards.add(seat)
 
     def poll(self):
         """单机没有外部事件源。"""
@@ -354,6 +367,7 @@ class RemoteController:
         self.finished = False
         self.seat = None
         self.lobby_view = None
+        self.expanded_cards = set()
         self._lock = threading.Lock()
 
     def connect(self, address, *, client_factory=Client, claim_token=None):
@@ -372,6 +386,16 @@ class RemoteController:
 
     def dispatch(self, intent):
         if intent is None or self.client is None:
+            return
+        if intent.get("type") == "ui":
+            # 纯界面动作（如展开信息卡）只在本地生效，不发给 Host。
+            if intent.get("action") == "toggle_card":
+                seat = intent.get("seat")
+                with self._lock:
+                    if seat in self.expanded_cards:
+                        self.expanded_cards.discard(seat)
+                    else:
+                        self.expanded_cards.add(seat)
             return
         try:
             # 大厅的 ready / start 是顶层消息（走 send_ready / send_start），
@@ -513,12 +537,59 @@ def _handle_lobby_event(pygame, controller, lobby, layout, event):
             controller.dispatch({"type": "ready", "ready": not seat.get("ready")})
         return True
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-        controller.dispatch(
-            ui_input.handle_lobby_click(
-                event.pos, lobby, layout=layout, your_seat=your_seat
-            )
+        intent = ui_input.handle_lobby_click(
+            event.pos, lobby, layout=layout, your_seat=your_seat
         )
+        if intent and intent.get("type") == "ui":
+            _handle_lobby_ui_intent(controller, intent)
+            return True
+        controller.dispatch(intent)
     return True
+
+
+def _handle_lobby_ui_intent(controller, intent):
+    """大厅纯界面动作：复制房间码到剪贴板，失败只提示不中断。"""
+    if intent.get("action") != "copy_room":
+        return
+    room_code = _room_code(controller)
+    try:
+        import pygame
+        pygame.scrap.init()
+        pygame.scrap.put(pygame.SCRAP_TEXT, room_code.encode("utf-8"))
+    except Exception as exc:
+        controller.notice = f"复制失败：{exc}"
+        return
+    controller.notice = f"已复制房间码：{room_code}"
+
+
+def _room_code(controller):
+    """等待房间展示 / 复制的房间码（Host 的 ip:port）。
+
+    Host 自己是通过 127.0.0.1 连进本机服务器的，展示给其他人时应给出局域网 IP。
+    """
+    client = getattr(controller, "client", None)
+    host = getattr(client, "host", None)
+    port = getattr(client, "port", None)
+    if not host or not port:
+        return "—"
+    if host in (LOCAL_HOST, "localhost"):
+        host = _lan_ip() or host
+    return f"{host}:{port}"
+
+
+def _lan_ip():
+    """本机的局域网 IP（取不到时返回 None）。"""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+    except OSError:
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return None
 
 
 def _unstarted_lobby(controller):
@@ -577,6 +648,7 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
                         players=view.get("players") if view else None,
                         your_seat=getattr(controller, "seat", None),
                         notice=controller.notice,
+                        room_code=_room_code(controller),
                     )
                     pygame.display.flip()
                     clock.tick(fps)
@@ -599,7 +671,10 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
                 clock.tick(fps)
                 continue
 
-            layout = ui_render.layout_for_view(chapter_map, view)
+            layout = ui_render.layout_for_view(
+                chapter_map, view,
+                expanded=getattr(controller, "expanded_cards", set()),
+            )
             if screen is None or screen.get_size() != (layout.width, layout.height):
                 screen, canvas = _open_window(pygame, layout)
 
@@ -623,21 +698,29 @@ def run_ui(controller, *, pump=None, frames=None, fps=FPS):
                 pygame.quit()
                 return over_action  # "to_menu" 或 "quit"
 
-            # 事件可能触发了敌人出场或换人，用最新快照渲染。
+            # 事件可能触发了敌人出场、换人或信息卡展开，用最新快照与展开状态
+            # 重算布局，避免这一帧仍用旧布局画（展开的卡片会与下一张重叠）。
             view = controller.view
+            layout = ui_render.layout_for_view(
+                chapter_map, view,
+                expanded=getattr(controller, "expanded_cards", set()),
+            )
+            if screen is None or screen.get_size() != (layout.width, layout.height):
+                screen, canvas = _open_window(pygame, layout)
             ui_render.render(
                 canvas,
                 view,
                 controller.chapter_map,
                 layout=layout,
                 your_seat=getattr(controller, "seat", None),
+                expanded=getattr(controller, "expanded_cards", set()),
             )
             if controller.notice:
                 canvas.text(
                     layout.map_x,
                     layout.height - 22,
                     controller.notice,
-                    ui_render.DANGER,
+                    ui_render.active_theme().danger,
                     size=14,
                 )
             pygame.display.flip()
