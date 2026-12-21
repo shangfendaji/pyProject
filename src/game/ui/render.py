@@ -397,14 +397,31 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None):
         # 深灰遮罩（盖住对局画面）
         canvas.rect(0, 0, layout.width, layout.height, (40, 40, 40), None)
         # 居中大号标题
-        canvas.text(layout.width // 2 - 120, layout.height // 2 - 80,
+        canvas.text(layout.width // 2 - 120, layout.height // 2 - 96,
                     f"对局结束：{outcome}", (255, 220, 120), size=36)
+        detail = end_detail(view)
+        if detail:
+            canvas.text(layout.width // 2 - 120, layout.height // 2 - 52,
+                        detail, MUTED, size=16)
         # 两个按钮（用 over_button_rects 统一计算）
         rect_menu, rect_quit = over_button_rects(layout)
         canvas.rect(*rect_menu, BUTTON_COLOR, TILE_OUTLINE)
         canvas.text(rect_menu[0] + 28, rect_menu[1] + 8, "返回主菜单", TEXT_COLOR, size=14)
         canvas.rect(*rect_quit, BUTTON_COLOR, TILE_OUTLINE)
         canvas.text(rect_quit[0] + 56, rect_quit[1] + 8, "退出", TEXT_COLOR, size=14)
+
+
+def end_detail(view):
+    """结束页副标题：胜利区分「通关」与「即将进入下一章」；失败时为空。
+
+    next_chapter 有值表示多图版本会进入下一章；本版只识别字段、不载入地图。
+    """
+    if view.get("outcome") != session_module.OUTCOME_WIN:
+        return ""
+    next_chapter = view.get("next_chapter")
+    if next_chapter:
+        return f"即将进入下一章：{next_chapter}"
+    return "通关"
 
 
 def over_button_rects(layout):

@@ -158,6 +158,35 @@ def test_render_combat_shows_enemies_and_outcome():
     assert "对局结束：胜利" in over_texts
 
 
+def test_over_screen_marks_clear_and_next_chapter():
+    chapter_map = load_map("chapter1")
+    win = make_view(
+        phase=session.PHASE_OVER,
+        current_seat=None,
+        outcome=session.OUTCOME_WIN,
+    )
+    win_canvas = RecordingCanvas()
+
+    render.render(win_canvas, win, chapter_map)
+
+    win_texts = " ".join(text for text, *_ in win_canvas.texts)
+    assert "对局结束：胜利" in win_texts
+    assert "通关" in win_texts
+
+    next_win = make_view(
+        phase=session.PHASE_OVER,
+        current_seat=None,
+        outcome=session.OUTCOME_WIN,
+    )
+    next_win["next_chapter"] = "chapter2"
+    next_canvas = RecordingCanvas()
+
+    render.render(next_canvas, next_win, chapter_map)
+
+    next_texts = " ".join(text for text, *_ in next_canvas.texts)
+    assert "即将进入下一章：chapter2" in next_texts
+
+
 def test_render_notice_shows_text_and_title():
     canvas = RecordingCanvas()
 

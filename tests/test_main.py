@@ -152,6 +152,46 @@ def test_render_view_tolerates_missing_log():
     assert output == [f"—— {session_module.PHASE_EXPLORE} ——"]
 
 
+def over_view(outcome, next_chapter):
+    """结束阶段的快照骨架：只含 render_view 读取的字段。"""
+    return {
+        "phase": session_module.PHASE_OVER,
+        "outcome": outcome,
+        "next_chapter": next_chapter,
+        "players": [],
+    }
+
+
+def test_render_view_shows_clear_message_when_victory_ends_single_map():
+    output = []
+
+    main_module.render_view(
+        over_view(session_module.OUTCOME_WIN, None), output.append
+    )
+
+    assert output[-1] == "对局结束：胜利（通关）"
+
+
+def test_render_view_mentions_next_chapter_without_loading_map():
+    output = []
+
+    main_module.render_view(
+        over_view(session_module.OUTCOME_WIN, "chapter2"), output.append
+    )
+
+    assert output[-1] == "对局结束：胜利（即将进入下一章：chapter2）"
+
+
+def test_render_view_ignores_next_chapter_when_defeated():
+    output = []
+
+    main_module.render_view(
+        over_view(session_module.OUTCOME_LOSE, "chapter2"), output.append
+    )
+
+    assert output[-1] == "对局结束：失败"
+
+
 def test_run_single_plays_explore_combat_and_victory():
     cells = make_cells()
     cells[(1, 0)] = session_module.Cell(event_id="ambush-01")

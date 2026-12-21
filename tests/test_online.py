@@ -216,6 +216,44 @@ def test_main_rejects_bad_join_address(capsys):
     assert "无法解析加入地址" in capsys.readouterr().out
 
 
+def test_server_broadcasts_next_chapter_to_clients():
+    """next_chapter 随欢迎快照与 intent 广播原样下发给每个客户端（issue #63）。"""
+    session = make_session()
+    # 在客户端连接前写入，覆盖 _send_welcome 的欢迎快照路径。
+    session.next_chapter = "chapter2"
+    server = Server(session, host="127.0.0.1", port=0, require_start=False).start()
+    first, second = [], []
+    client_a = Client("127.0.0.1", server.port, on_broadcast=first.append)
+    client_b = Client("127.0.0.1", server.port, on_broadcast=second.append)
+    try:
+        client_a.connect()
+        client_b.connect()
+
+        # 欢迎快照：连上即带 next_chapter，先于任何 intent。
+        assert wait_until(lambda: first and second)
+        assert first[0]["next_chapter"] == "chapter2"
+        assert second[0]["next_chapter"] == "chapter2"
+
+        # intent 结算广播：快照字段同样透传。
+        # 只看 type=broadcast 的消息：client_b 加入引起的 lobby 广播可能晚到，
+        # 且 lobby 消息本来就没有 next_chapter 键。
+        first.clear()
+        second.clear()
+        client_a.send_intent({"type": "end_turn"})
+        assert wait_until(
+            lambda: any(m.get("type") == "broadcast" for m in second)
+            and all(
+                m.get("next_chapter") == "chapter2"
+                for m in first + second
+                if m.get("type") == "broadcast"
+            )
+        )
+    finally:
+        client_a.close()
+        client_b.close()
+        server.stop()
+
+
 # ---- main() 成功路径（issue #53）----
 
 

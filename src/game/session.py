@@ -69,6 +69,8 @@ class GameSession:
         self.enemies = []
         self.active_side = SIDE_PLAYERS
         self.outcome = None
+        # 下一章接口：单图结算时为 None；多图版本由外部写入章节 ID。
+        self.next_chapter = None
 
         # 移动力与事件消耗由状态机持有，不写进 PlayerCharacter 的持久字段。
         self.move_points = {}
@@ -601,6 +603,7 @@ class GameSession:
             "side": self.active_side,
             "current_seat": self.current_seat,
             "outcome": self.outcome,
+            "next_chapter": self.next_chapter,
             "players": [self._player_view(player) for player in self.players],
             "enemies": [
                 self._enemy_view(index, enemy)
