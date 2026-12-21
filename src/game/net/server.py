@@ -43,6 +43,8 @@ STARTED = "started"
 GAME_OVER = "game_over"
 
 _RECV_SIZE = 4096
+# 玩家名称上限：名称是存档检索键（按名恢复角色），超长直接拒绝而不静默截断。
+MAX_NAME_LENGTH = 32
 
 
 class Server:
@@ -240,11 +242,18 @@ class Server:
 
     @staticmethod
     def _join_name(message):
-        """取入房消息里的玩家名称：缺省或全空白返回 None，非字符串返回错误文本。"""
+        """取入房消息里的玩家名称：缺省或全空白返回 None，非法返回错误文本。
+
+        长度上限见 ``MAX_NAME_LENGTH``：名称会作为存档检索键，超长直接拒绝，
+        静默截断会让 UI 显示的名字与存档键对不上。
+        """
         name = message.get("name")
         if name is not None and not isinstance(name, str):
             return None, "name 需为字符串"
-        return (name or "").strip() or None, None
+        name = (name or "").strip()
+        if len(name) > MAX_NAME_LENGTH:
+            return None, f"name 过长（最多 {MAX_NAME_LENGTH} 个字符）"
+        return name or None, None
 
     def _host_token_matches(self, token):
         if self.host_token is None or not isinstance(token, str):

@@ -252,8 +252,28 @@ def test_non_string_join_name_is_rejected():
         reply = client.recv()
         assert reply["type"] == "error"
         assert "name 需为字符串" in reply["message"]
-        assert client.recv() is None  # 拒绝后立即断开
+        # 拒绝后的断开由 _reject 统一处理，已由 test_room_full_rejection_is_delivered_reliably 覆盖。
         client.close()
+    finally:
+        server.stop()
+
+
+def test_overlong_join_name_is_rejected():
+    server = Server(make_session(), port=0).start()
+    try:
+        client = LoopbackClient(server.port)
+        client.send_message({"type": "hello", "name": "名" * 33})
+
+        reply = client.recv()
+        assert reply["type"] == "error"
+        assert "name 过长" in reply["message"]
+        client.close()
+
+        # 上限内的名称照常入房并记下。
+        ok = connect(server, name="名" * 32)
+        welcome(ok)
+        assert server.lobby.name_of(1) == "名" * 32
+        ok.close()
     finally:
         server.stop()
 
