@@ -22,7 +22,7 @@ DIE_D6 = 6
 DISTANCE_MANHATTAN = "manhattan"
 
 # ---- 角色（职业） ----
-# v1.4：职业不再写死 HP/移动/命中/伤害/AC 定值，全部改由六大属性派生。
+# v1.4：职业不再写死 HP/移动力/命中/伤害/AC 定值，全部改由六大属性派生。
 # 字段：hp_bonus(HP加值), stamina_bonus(体力加值), mana_bonus(魔力加值),
 #       skills/spells(技能/法术槽位，id 对应 data/skills.json / spells.json),
 #       default_attributes(快速开局默认属性，角色创建界面走完整 33 点分配)

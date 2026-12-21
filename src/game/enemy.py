@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import TYPE_CHECKING, Any, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Sequence, Tuple
 
 from game import config
 from game.weapon import manhattan_distance
@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 
 __all__ = ["choose_target", "get_enemy_template", "pathfind"]
 
-Position = tuple[int, int]
+# 模块级类型别名是运行时求值，Py3.8 的 tuple 不支持下标，故用 typing.Tuple。
+Position = Tuple[int, int]
 
 # 固定顺序（上、右、下、左）保证相同输入下的 BFS 路径确定。
 _DIRECTIONS: tuple[tuple[int, int], ...] = ((0, -1), (1, 0), (0, 1), (-1, 0))
