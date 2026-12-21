@@ -574,6 +574,17 @@ def test_snapshot_describes_initial_state_without_stepping():
     assert game.move_points == {1: 3}
 
 
+def test_snapshot_carries_next_chapter_interface():
+    players = [make_player(seat=1)]
+    game = GameSession(chapter_id="chapter1", cells=make_cells(), players=players)
+
+    assert game.snapshot()["next_chapter"] is None
+
+    game.next_chapter = "chapter2"
+
+    assert game.snapshot()["next_chapter"] == "chapter2"
+
+
 def test_snapshot_player_view_carries_weapon_range():
     player = PlayerCharacter("玩家1", "战士", 1, weapon="长弓")
     game = GameSession(chapter_id="chapter1", cells=make_cells(), players=[player])

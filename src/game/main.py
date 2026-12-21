@@ -164,7 +164,10 @@ def render_view(view, write):
     for entry in view.get("log", []):
         write(f"  · {entry}")
     if view["phase"] == PHASE_OVER:
-        write(f"对局结束：{view['outcome']}")
+        # 文案与图形结束页共用 end_detail，避免两处各自拼一套。
+        detail = ui_render.end_detail(view)
+        suffix = f"（{detail}）" if detail else ""
+        write(f"对局结束：{view['outcome']}{suffix}")
 
 
 def format_lobby(view):
