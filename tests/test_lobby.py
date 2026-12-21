@@ -157,6 +157,40 @@ def test_host_leaving_blocks_start():
         lobby.start()
 
 
+def test_join_records_name_per_seat_and_leave_clears_it():
+    lobby = make_lobby(capacity=3)
+
+    lobby.join("host", "甲")
+    lobby.join("b", "乙")
+    lobby.join("c")
+
+    assert lobby.name_of(1) == "甲"
+    assert lobby.name_of(2) == "乙"
+    assert lobby.name_of(3) is None
+
+    assert lobby.leave("b") == 2
+    assert lobby.name_of(2) is None
+
+    # 空出来的 seat 换人后记的是新名字，不留旧名。
+    assert lobby.join("d", "丁") == 2
+    assert lobby.name_of(2) == "丁"
+
+
+def test_claim_host_records_name_and_drops_old_seat_name():
+    lobby = Lobby(capacity=3, reserve_host=True)
+    lobby.join("Host", "甲")
+
+    assert lobby.claim_host("Host", "Host甲") == 1
+    assert lobby.name_of(1) == "Host甲"
+    # 从 seat 2 挪到 seat 1 后，旧座位的名称随座位一起清掉。
+    assert lobby.name_of(2) is None
+
+    plain = Lobby(capacity=2, reserve_host=True)
+    plain.join("远程", "乙")
+    assert plain.claim_host("远程") == 1
+    assert plain.name_of(1) is None  # 没报名称就不记
+
+
 def test_view_snapshot_exposes_seats_and_readiness():
     lobby = make_lobby(capacity=3)
     lobby.join("host")

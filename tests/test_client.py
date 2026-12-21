@@ -71,6 +71,26 @@ def test_connect_and_receive_broadcast(server):
     client.close()
 
 
+def test_connect_with_name_sends_it_in_hello(server):
+    client = Client(server.host, server.port).connect(name="张三")
+    assert wait_for(lambda: server.client_count == 1)
+
+    assert wait_for(lambda: server.lobby.name_of(1) == "张三")
+    client.close()
+
+
+def test_claim_host_sends_name_too():
+    srv = Server(make_session(), port=0, reserve_host=True).start()
+    try:
+        client = Client(srv.host, srv.port).connect(
+            claim_token=srv.host_token, name="Host甲"
+        )
+        assert wait_for(lambda: srv.lobby.name_of(1) == "Host甲")
+        client.close()
+    finally:
+        srv.stop()
+
+
 def test_connect_after_close_raises(server):
     client = Client(server.host, server.port).connect()
     assert wait_for(lambda: server.client_count == 1)

@@ -53,11 +53,12 @@ class Client:
 
     # ---- 生命周期 ----
 
-    def connect(self, claim_token=None):
+    def connect(self, claim_token=None, name=None):
         """连接 Host，先发入房消息，再开始后台接收广播。
 
         入房消息决定 seat：普通玩家发 ``hello`` 由服务器按顺序分配；
         开房者传 ``claim_token`` 发 ``claim_host`` 认领预留的 seat 1。
+        ``name`` 非空时随入房消息一起发（玩家名称，服务器开局写回角色）。
         一个实例一次生命周期：close() 或断线之后不能再 connect()，
         需要重连请新建实例。
         """
@@ -76,9 +77,12 @@ class Client:
                 raise ClientError("客户端已关闭，需新建实例")
             self._sock = sock
         if claim_token is None:
-            self.send_message({"type": HELLO})
+            handshake = {"type": HELLO}
         else:
-            self.send_message({"type": CLAIM_HOST, "token": claim_token})
+            handshake = {"type": CLAIM_HOST, "token": claim_token}
+        if name:
+            handshake["name"] = name
+        self.send_message(handshake)
         self._reader = threading.Thread(
             target=self._read_loop, args=(sock,), name="game-client-recv", daemon=True
         )

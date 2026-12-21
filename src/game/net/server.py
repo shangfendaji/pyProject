@@ -10,6 +10,8 @@ Host 兼任服务器：一条 TCP 连接一个客户端，帧格式见 game.net.
 - 服务器 → 客户端：状态机的 broadcast 快照（欢迎快照含 ``your_seat``），
   或 ``{"type": "error", "message": "..."}``
 - 客户端刚连上时，服务器先补发一条当前对局快照（欢迎广播），让它立刻能渲染状态
+- 入房握手 ``hello`` / ``claim_host`` 可带 ``name``（玩家名称），服务器按
+  「seat → name」记进大厅，开局时写回该 seat 的角色 ``name``
 
 座位与意图隔离：服务器用 `game.lobby.Lobby` 维护「连接 ↔ seat」映射（第一个
 连入的是 Host，固定 seat 1，其余按连接顺序 2/3/4）；处理意图时校验来源连接的
@@ -197,28 +199,37 @@ class Server:
             self._drop(conn)
 
     def _handle_join(self, conn, message):
-        """处理入房消息：``hello`` 按顺序分配 seat，``claim_host`` 认领 seat 1。"""
+        """处理入房消息：``hello`` 按顺序分配 seat，``claim_host`` 认领 seat 1。
+
+        两条消息都可带可选字段 ``name``（玩家名称），记进大厅的 seat → name，
+        开局时写回角色；非字符串视为坏消息直接拒绝。其它消息类型不看 ``name``。
+        """
         kind = message.get("type")
-        error = None
+        if kind not in (CLAIM_HOST, HELLO):
+            self._reject(conn, "请先加入房间（hello / claim_host）")
+            return False
+        name, error = self._join_name(message)
         seat = None
-        if kind == CLAIM_HOST:
-            token = message.get("token")
-            if not self._host_token_matches(token):
-                error = "该房间未预留 Host 座位" if self.host_token is None else "无效的 Host 令牌"
+        if error is None:
+            if kind == CLAIM_HOST:
+                if not self._host_token_matches(message.get("token")):
+                    error = (
+                        "该房间未预留 Host 座位"
+                        if self.host_token is None
+                        else "无效的 Host 令牌"
+                    )
+                else:
+                    with self._state_lock:
+                        try:
+                            seat = self.lobby.claim_host(conn, name)
+                        except LobbyError as exc:
+                            error = str(exc)
             else:
                 with self._state_lock:
                     try:
-                        seat = self.lobby.claim_host(conn)
+                        seat = self.lobby.join(conn, name)
                     except LobbyError as exc:
                         error = str(exc)
-        elif kind == HELLO:
-            with self._state_lock:
-                try:
-                    seat = self.lobby.join(conn)
-                except LobbyError as exc:
-                    error = str(exc)
-        else:
-            error = "请先加入房间（hello / claim_host）"
         if error is not None:
             self._reject(conn, error)
             return False
@@ -226,6 +237,14 @@ class Server:
         # 新玩家加入后把大厅状态广播给已在房间的人（新玩家从欢迎快照里取）。
         self.broadcast(self._lobby_message(), exclude=conn)
         return True
+
+    @staticmethod
+    def _join_name(message):
+        """取入房消息里的玩家名称：缺省或全空白返回 None，非字符串返回错误文本。"""
+        name = message.get("name")
+        if name is not None and not isinstance(name, str):
+            return None, "name 需为字符串"
+        return (name or "").strip() or None, None
 
     def _host_token_matches(self, token):
         if self.host_token is None or not isinstance(token, str):
@@ -287,20 +306,27 @@ class Server:
     def _handle_start(self, conn):
         error = None
         seats = None
-        with self._state_lock:
-            if self.lobby.seat_of(conn) != HOST_SEAT:
-                error = "只有 Host 可以开局"
-            elif self.lobby.player_count != len(getattr(self.session, "players", [])):
-                error = (
-                    "人数与对局角色不一致："
-                    f"房间 {self.lobby.player_count} 人，"
-                    f"角色 {len(getattr(self.session, 'players', []))} 人"
-                )
-            else:
-                try:
-                    seats = self.lobby.start()
-                except LobbyError as exc:
-                    error = str(exc)
+        # 与意图结算共用 _turn_lock：写回角色名时不让并发的 step 插进来。
+        with self._turn_lock:
+            with self._state_lock:
+                if self.lobby.seat_of(conn) != HOST_SEAT:
+                    error = "只有 Host 可以开局"
+                elif self.lobby.player_count != len(
+                    getattr(self.session, "players", [])
+                ):
+                    error = (
+                        "人数与对局角色不一致："
+                        f"房间 {self.lobby.player_count} 人，"
+                        f"角色 {len(getattr(self.session, 'players', []))} 人"
+                    )
+                else:
+                    try:
+                        seats = self.lobby.start()
+                    except LobbyError as exc:
+                        error = str(exc)
+                    else:
+                        # 开局后、started 广播前把入房名称写回角色，快照即带新名字。
+                        self._apply_seat_names(seats)
         if error is not None:
             self._send(conn, {"type": ERROR, "message": error})
             return
@@ -311,6 +337,18 @@ class Server:
                 "message": "对局开始",
             }
         )
+
+    def _apply_seat_names(self, seats):
+        """把入房时报的名称写回对应 seat 的角色；没报名称的 seat 保持原名。"""
+        players = list(getattr(self.session, "players", []))
+        for seat in seats:
+            name = self.lobby.name_of(seat)
+            if not name:
+                continue
+            for player in players:
+                if getattr(player, "seat", None) == seat:
+                    player.name = name
+                    break
 
     def _lobby_message(self):
         """当前大厅状态（座位占用与准备情况），广播给房间内所有客户端。"""
