@@ -35,6 +35,7 @@ ENEMY_DOWN_COLOR = (150, 150, 150)
 RANGE_HIGHLIGHT = (255, 215, 90)
 MY_SEAT_COLOR = (255, 236, 170)
 OTHER_SEAT_COLOR = (238, 238, 238)
+EXIT_BADGE_COLOR = (24, 128, 72)
 MARKER_SYMBOLS = {
     board_module.MARKER_SPAWN: "S",
     board_module.MARKER_EXIT: "E",
@@ -209,11 +210,32 @@ def player_attack_range(player):
     return int(player.get("range", 1) or 1)
 
 
+def player_tile(player):
+    """玩家在地图上的占格；已撤离（evacuated）或缺坐标时返回 None。"""
+    if player.get("evacuated"):
+        return None
+    pos = player.get("pos", [0, 0])
+    if pos is None:
+        return None
+    return (pos[0], pos[1])
+
+
+def exit_tiles(chapter_map):
+    """撤离点格集合：地图数据（exit_points）与格子标记（MARKER_EXIT）的并集。"""
+    return set(chapter_map.exit_points) | {
+        position
+        for position, cell in chapter_map.cells.items()
+        if board_module.MARKER_EXIT in cell.markers
+    }
+
+
 def can_reach_tile(player, chapter_map, point):
     """该玩家能否攻击到 point：射程 + （远程）视线，复用 combat 的判定。"""
-    pos = player.get("pos", [0, 0])
+    position = player_tile(player)
+    if position is None:
+        return False
     return in_range_and_sight(
-        (pos[0], pos[1]), point, player_attack_range(player), chapter_map.cells
+        position, point, player_attack_range(player), chapter_map.cells
     )
 
 
@@ -234,14 +256,16 @@ def attack_tiles(view, chapter_map):
 def _draw_map(canvas, chapter_map, view, layout: Layout):
     players_by_pos = {}
     for player in view.get("players", []):
-        pos = player.get("pos", [0, 0])
-        players_by_pos.setdefault((pos[0], pos[1]), []).append(player)
+        position = player_tile(player)
+        if position is not None:
+            players_by_pos.setdefault(position, []).append(player)
     enemies_by_pos = {}
     for enemy in view.get("enemies", []):
         pos = enemy.get("pos")
         if pos is not None:
             enemies_by_pos.setdefault((pos[0], pos[1]), []).append(enemy)
     highlight = attack_tiles(view, chapter_map)
+    exits = exit_tiles(chapter_map)
 
     for (x, y), cell in chapter_map.cells.items():
         rx, ry, rw, rh = _tile_rect(x, y, layout)
@@ -252,6 +276,9 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
         if cell.event_id:
             canvas.text(rx + 13, ry + 11, "?", ACCENT, size=20)
         for row, marker in enumerate(cell.markers):
+            if marker == board_module.MARKER_EXIT:
+                # 撤离点用绿色 E 角标单独绘制（画在玩家之上，避免被站上去的玩家盖住）。
+                continue
             canvas.text(
                 rx + 4,
                 ry + rh - 18 - row * 14,
@@ -295,6 +322,15 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 enemy.get("name", "?"),
                 (255, 255, 255),
                 size=12,
+            )
+        if (x, y) in exits:
+            # 撤离点角标最后画：即使玩家站在撤离点格上也清晰可见。
+            badge_x, badge_y = rx + rw - 24, ry + 4
+            canvas.rect(badge_x, badge_y, 20, 20, EXIT_BADGE_COLOR, None)
+            canvas.text(
+                badge_x + 5, badge_y + 2,
+                MARKER_SYMBOLS[board_module.MARKER_EXIT],
+                (255, 255, 255), size=14,
             )
 
 
@@ -366,9 +402,12 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None):
         else:
             fill = OTHER_SEAT_COLOR
         canvas.rect(row_x, row_y, row_w, row_h, fill, TILE_OUTLINE)
-        state = (
-            "倒地" if player.get("downed") else f"HP {player.get('hp', 0)}/{player.get('max_hp', 0)}"
-        )
+        if player.get("evacuated"):
+            state = "已撤离"
+        elif player.get("downed"):
+            state = "倒地"
+        else:
+            state = f"HP {player.get('hp', 0)}/{player.get('max_hp', 0)}"
         prefix = "★ " if mine else ""
         canvas.text(
             layout.panel_x + 6,

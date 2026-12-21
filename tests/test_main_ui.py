@@ -46,10 +46,13 @@ def test_run_ui_moves_current_player_with_keyboard():
 def test_run_ui_shows_illegal_action_notice_and_keeps_running():
     chapter_map = board.load_map("chapter1")
     session = main_module.build_local_session("chapter1", 1, chapter_map=chapter_map)
+    # 让玩家贴在阻挡地形左边，按方向键走进去会被状态机拒绝、产生「非法操作」提示。
+    session.players[0].x, session.players[0].y = 1, 0
+    assert chapter_map.cell_at(2, 0).terrain == main_module.config.TERRAIN_BLOCKED
     controller = main_module.LocalController(session, chapter_map)
     pump = scripted_pump(
         [
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e)],
+            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)],
             [pygame.event.Event(pygame.QUIT)],
         ]
     )
@@ -57,7 +60,7 @@ def test_run_ui_shows_illegal_action_notice_and_keeps_running():
     main_module.run_ui(controller, pump=pump, frames=10)
 
     assert controller.notice.startswith("非法操作")
-    assert session.phase == session_module.PHASE_EXPLORE
+    assert (session.players[0].x, session.players[0].y) == (1, 0)
 
 
 def test_run_ui_click_ends_turn():
