@@ -110,14 +110,14 @@ def test_real_session_attack_turns_enemy_ai_and_win_use_combat_resolver():
     assert first["side"] == "玩家" and first["current_seat"] == 1
     assert rng.calls == [(1, 20), (1, 6), (1, 20)]
 
-    # 第二轮：玩家再次命中并击杀；战斗立即胜利，不再给已倒地的敌人行动。
+    # 第二轮：玩家再次命中并击杀；v1.3 清完杂兵回 EXPLORE 等待撤离。
     second = session.step({"type": "action", "action": "attack", "target": 0})
 
-    assert session.phase == PHASE_OVER and session.outcome == OUTCOME_WIN
-    assert session.enemies[0].hp == 0 and session.enemies[0].down is True
-    assert second["phase"] == PHASE_OVER and second["outcome"] == OUTCOME_WIN
-    assert second["enemies"][0]["down"] is True
-    assert second["current_seat"] is None and second["players"][0]["downed"] is False
+    assert session.phase == PHASE_EXPLORE and session.outcome is None
+    assert session.enemies == []
+    assert second["phase"] == PHASE_EXPLORE and second["outcome"] is None
+    assert second["boss_defeated"] is False
+    assert second["current_seat"] == 1 and second["players"][0]["downed"] is False
     assert rng.calls == [(1, 20), (1, 6), (1, 20), (1, 20), (1, 6)]
     assert rng.values == []
 

@@ -182,10 +182,11 @@ def test_run_single_plays_explore_combat_and_victory():
     output = run_script(session, ["move 1 0", "investigate", "attack 0"])
 
     assert engine.calls == ["ambush-01"]
-    assert session.phase == session_module.PHASE_OVER
-    assert session.outcome == session_module.OUTCOME_WIN
+    # v1.3: 击败 Boss + 清完敌人 → 回 EXPLORE 等待撤离
+    assert session.phase == session_module.PHASE_EXPLORE
+    assert session.outcome is None
+    assert session.boss_defeated is True
     assert any(session_module.PHASE_COMBAT in line for line in output)
-    assert any("对局结束：胜利" in line for line in output)
 
 
 def test_build_players_uses_seat_order_roles():

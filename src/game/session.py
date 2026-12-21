@@ -11,7 +11,7 @@
 from dataclasses import dataclass
 
 from game import config
-from game.board import Cell
+from game.board import Cell, MARKER_EXIT
 from game.combat import CombatError
 from game.enemy import choose_target, pathfind
 
@@ -74,8 +74,16 @@ class GameSession:
         self.move_points = {}
         self.consumed_events = set()
 
+        # v1.3 撤离过关：从 cells.markers 提取撤离点坐标集合。
+        self.exit_points: set[tuple[int, int]] = {
+            pos for pos, cell in self.cells.items()
+            if MARKER_EXIT in cell.markers
+        }
+        self.boss_defeated: bool = False
+        self.next_chapter: str | None = None
+
         self.current_seat = min(
-            (player.seat for player in self.players if not player.down),
+            (player.seat for player in self.players if not player.down and not player.evacuated),
             default=None,
         )
         self._start_turn()
@@ -130,6 +138,8 @@ class GameSession:
             return self._handle_resolve(
                 player, action, intent.get("target"), self._finish_turn
             )
+        if action == "evacuate":
+            return self._handle_evacuate(player)
         if action == "attack":
             raise SessionError("探索阶段不能攻击")
         raise SessionError(f"未知行动：{action}")
@@ -165,6 +175,38 @@ class GameSession:
                 return self._broadcast(log)
         return self._finish_turn(log)
 
+    def _handle_evacuate(self, player):
+        """v1.3 撤离行动：玩家在撤离点格 + Boss 已击败 → 标记 evacuated。
+
+        过关条件：Boss 已击败 且 所有未倒地玩家均已 evacuated。
+        """
+        position = self._position(player)
+        if position not in self.exit_points:
+            raise SessionError(f"此处不是撤离点：{position}")
+        if player.evacuated:
+            raise SessionError(f"{player.name} 已撤离")
+        if player.down:
+            raise SessionError(f"倒地玩家无法撤离，请先复活")
+
+        if not self.boss_defeated:
+            raise SessionError("Boss 未击败，无法撤离")
+
+        player.evacuated = True
+        log = [f"{player.name} 从撤离点撤离"]
+
+        # v1.3 过关判定：Boss 已击败 且 所有玩家（含曾倒地后复活者）均已 evacuated。
+        # 倒地玩家需先 revive 再 evacuate，不 evacuated 不算过关。
+        if self.players and all(p.evacuated for p in self.players):
+            self.phase = PHASE_OVER
+            self.outcome = OUTCOME_WIN
+            self.current_seat = None
+            log.append("全员撤离，关卡通过！")
+            return self._broadcast(log)
+
+        # 还有玩家未撤离：换人
+        self._advance_turn()
+        return self._broadcast(log)
+
     def _enter_combat(self, enemy_names, origin=None):
         """按 spawn_request 摆放敌人；成功至少生成一个才进入战斗阶段。
 
@@ -178,6 +220,7 @@ class GameSession:
             origin = self._position(self._require_current_player())
         origin = (int(origin[0]), int(origin[1]))
         occupied = {self._position(player) for player in self.players}
+        occupied |= self.exit_points  # v1.3: 撤离点格永不被敌人占据
         placed = []
         spawn_log = []
 
@@ -250,6 +293,8 @@ class GameSession:
             raise SessionError(f"敌人位置越界：{name} {list(position)}")
         if cell.terrain == config.TERRAIN_BLOCKED:
             raise SessionError(f"敌人位置是阻挡地形：{name} {list(position)}")
+        if position in self.exit_points:
+            raise SessionError(f"敌人位置是撤离点：{name} {list(position)}")
         return position
 
     @staticmethod
@@ -388,7 +433,7 @@ class GameSession:
 
     def _advance_player_turn(self):
         """玩家侧换人；本回合已无人可行动时返回 False 并让出 current_seat。"""
-        seats = sorted(player.seat for player in self.players if not player.down)
+        seats = sorted(player.seat for player in self.players if not player.down and not player.evacuated)
         if self.current_seat in seats:
             index = seats.index(self.current_seat)
             if index + 1 < len(seats):
@@ -399,7 +444,7 @@ class GameSession:
         return False
 
     def _begin_player_round(self):
-        seats = sorted(player.seat for player in self.players if not player.down)
+        seats = sorted(player.seat for player in self.players if not player.down and not player.evacuated)
         self.current_seat = seats[0] if seats else None
         self.active_side = SIDE_PLAYERS
         self._start_turn()
@@ -409,28 +454,32 @@ class GameSession:
         if self.resolver is None:
             raise SessionError("战斗结算未接入")
         self.active_side = SIDE_ENEMIES
+        alive_players = [p for p in self.players if not p.evacuated]
         for enemy in self.enemies:
             if enemy.down:
                 continue
-            log.extend(self._move_enemy(enemy))
-            detail = self.resolver.resolve("enemy_turn", enemy, self.players)
+            log.extend(self._move_enemy(enemy, alive_players))
+            detail = self.resolver.resolve("enemy_turn", enemy, alive_players)
             log.append(f"{enemy.name} 行动")
             if isinstance(detail, dict) and detail.get("log"):
                 log.extend(detail["log"])
-            if all(player.down for player in self.players):
+            if all(player.down for player in alive_players):
                 return
 
     def _enemy_occupied_positions(self, enemy):
-        """敌人寻路时不可进入的格：所有玩家与除自己外的所有敌人（含倒地者）。"""
-        occupied = {self._position(player) for player in self.players}
+        """敌人寻路时不可进入的格：所有未撤离玩家与除自己外的所有敌人（含倒地者）。
+        撤离点格也不可进入。
+        """
+        occupied = {self._position(p) for p in self.players if not p.evacuated}
         for other in self.enemies:
             if other is enemy:
                 continue
             if other.x is not None and other.y is not None:
                 occupied.add((int(other.x), int(other.y)))
+        occupied |= self.exit_points
         return occupied
 
-    def _move_enemy(self, enemy):
+    def _move_enemy(self, enemy, alive_players=None):
         """为一个存活敌人执行移动编排，返回移动日志（不调用 resolver）。
 
         已在射程与视线内能攻击任一存活玩家时保持原位（随后由选择器按规则
@@ -438,8 +487,10 @@ class GameSession:
         最短者（同长取 HP 低、再 seat 小）前进。BFS 只按格数计步，所以
         每次真正进入困难格耗 2 点移动力；移动力不足时停在前一格的当前位置。
         玩家与任何其他实体的格都不可进入，故最多停在目标玩家相邻格。
-        无坐标的手工旧敌人跳过移动，保持旧测试与旧快照兼容。
+        撤离点格也不可进入。无坐标的手工旧敌人跳过移动，保持旧测试与旧快照兼容。
         """
+        if alive_players is None:
+            alive_players = [p for p in self.players if not p.evacuated]
         template = config.ENEMIES.get(enemy.name)
         if template is None:
             raise SessionError(f"未知敌人：{enemy.name}")
@@ -447,12 +498,12 @@ class GameSession:
         if enemy.x is None or enemy.y is None:
             return []
         start = (int(enemy.x), int(enemy.y))
-        if choose_target(enemy, self.players, self.cells) is not None:
+        if choose_target(enemy, alive_players, self.cells) is not None:
             return []
 
         occupied = self._enemy_occupied_positions(enemy)
         best = None
-        for player in self.players:
+        for player in alive_players:
             if player.down:
                 continue
             goal = self._position(player)
@@ -488,28 +539,44 @@ class GameSession:
         ]
 
     def _check_combat_outcome(self, log):
-        """胜负判定：全体玩家倒地判负；击败 Boss 或敌人全灭判胜。"""
-        if all(player.down for player in self.players):
+        """v1.3 战斗阶段胜负判定。
+
+        与过关条件解耦：
+        - 未撤离的存活玩家全体倒地 → PHASE_OVER + OUTCOME_LOSE（失败不变）。
+        - 敌人全灭 / 击败 Boss → 清空 enemies + 回 PHASE_EXPLORE。
+          其中 boss=True 的敌人被击败时置 self.boss_defeated = True。
+        - 返回 True 表示阶段已转换（战斗循环到此 break）。
+
+        过关判定只在 evacuate action 里触发：Boss 已击败 + 所有存活玩家均已撤离。
+        """
+        alive_players = [p for p in self.players if not p.evacuated]
+        if alive_players and all(player.down for player in alive_players):
             self.phase = PHASE_OVER
             self.outcome = OUTCOME_LOSE
             self.current_seat = None
             log.append("全体玩家倒地，战斗失败")
             return True
+
         if not self.enemies:
             return False
+        living = [e for e in self.enemies if not e.down]
+        if living:
+            return False
+
         boss = next((enemy for enemy in self.enemies if enemy.boss), None)
-        if boss is None:
-            if not all(enemy.down for enemy in self.enemies):
-                return False
-            message = "敌人全灭，战斗胜利"
+        if boss is not None and boss.down:
+            self.boss_defeated = True
+            log.append("击败 Boss，返回探索阶段")
         else:
-            if not boss.down:
-                return False
-            message = "击败 Boss，战斗胜利"
-        self.phase = PHASE_OVER
-        self.outcome = OUTCOME_WIN
-        self.current_seat = None
-        log.append(message)
+            log.append("敌人全灭，返回探索阶段")
+
+        self.enemies = []
+        self.phase = PHASE_EXPLORE
+        self.current_seat = min(
+            (p.seat for p in self.players if not p.down and not p.evacuated),
+            default=None,
+        )
+        self._start_turn()
         return True
 
     def _enemy_by_index(self, index):
@@ -523,7 +590,7 @@ class GameSession:
         return enemy
 
     def _advance_turn(self):
-        seats = sorted(player.seat for player in self.players if not player.down)
+        seats = sorted(player.seat for player in self.players if not player.down and not player.evacuated)
         if not seats:
             return
         if self.current_seat in seats:
@@ -601,6 +668,8 @@ class GameSession:
             "side": self.active_side,
             "current_seat": self.current_seat,
             "outcome": self.outcome,
+            "boss_defeated": self.boss_defeated,
+            "next_chapter": self.next_chapter,
             "players": [self._player_view(player) for player in self.players],
             "enemies": [
                 self._enemy_view(index, enemy)
@@ -631,10 +700,11 @@ class GameSession:
             "seat": player.seat,
             "name": player.name,
             "role": player.role,
-            "pos": list(self._position(player)),
+            "pos": list(self._position(player)) if not player.evacuated else None,
             "hp": player.hp,
             "max_hp": player.max_hp,
             "move_points": self.move_points.get(player.seat, 0),
             "downed": player.down,
+            "evacuated": player.evacuated,
             "range": int(player.weapon_range),
         }

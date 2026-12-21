@@ -559,10 +559,12 @@ def test_enemy_turn_scripted_move_miss_then_player_counterattack_kills():
     victory = session.step({"type": "action", "action": "attack", "target": 0})
 
     # 第二次是玩家反击：d20=10+3 命中 AC10，伤害 d6=4+力量3=7 ≥ 剩余5。
-    assert victory["phase"] == PHASE_OVER
-    assert victory["outcome"] == OUTCOME_WIN
+    # v1.3: 清完杂兵回 EXPLORE 等待撤离。
+    assert victory["phase"] == PHASE_EXPLORE
+    assert victory["outcome"] is None
+    assert victory["boss_defeated"] is False
+    assert session.enemies == []
     assert goblin.hp == 0 and goblin.down is True
-    assert victory["enemies"][0]["down"] is True
     assert rng.calls == [(1, 20), (1, 20), (1, 6)]
 
 

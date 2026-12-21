@@ -63,6 +63,7 @@ class PlayerCharacter:
         self.x = x
         self.y = y
         self.down: bool = self.hp <= 0
+        self.evacuated: bool = False
 
     # ---- 武器接口 ----
 
@@ -152,11 +153,14 @@ class PlayerCharacter:
             "x": self.x,
             "y": self.y,
             "down": self.down,
+            "evacuated": self.evacuated,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlayerCharacter":
-        """从 to_dict 输出还原。缺失 weapon_name 时按 None 处理。"""
+        """从 to_dict 输出还原。缺失 weapon_name 时按 None 处理；
+        缺失 evacuated 时默认 False（兼容旧存档）。
+        """
         role = data["role"]
         seat = data["seat"]
         name = data["name"]
@@ -177,6 +181,7 @@ class PlayerCharacter:
         obj.x = data.get("x", 0)
         obj.y = data.get("y", 0)
         obj.down = data.get("down", obj.hp <= 0)
+        obj.evacuated = data.get("evacuated", False)
         return obj
 
     def __repr__(self) -> str:
