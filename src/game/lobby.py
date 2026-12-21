@@ -3,7 +3,8 @@
 联机房间在「对局开始」之前的身份与准备状态都收敛在这里：连接按建立顺序
 获得 seat（第一个连入的是 Host，固定 seat 1；其余 2/3/4），Host 视为始终
 准备，其余玩家可准备 / 取消准备；全员准备且人数在 2–4 之间才允许开局。
-准备阶段有人掉线时该 seat 回到未分配、准备状态清除，其他人不受影响。
+入房消息带的玩家名称按「seat → name」一起记下，开局后由服务器写回角色。
+准备阶段有人掉线时该 seat 回到未分配、准备状态与名称清除，其他人不受影响。
 """
 
 from __future__ import annotations
@@ -36,14 +37,17 @@ class Lobby:
         self._seats = {}
         self._conns = {}
         self._ready = set()
+        # seat → 玩家名称（入房消息带 name 才有），随 seat 一起释放。
+        self._names = {}
 
     # ---- 连接与座位 ----
 
-    def join(self, conn):
+    def join(self, conn, name=None):
         """分配 seat：普通房间第一个连入的是 Host（seat 1），其余按顺序 2/3/4。
 
         预留 Host 座位（``reserve_host``）的房间跳过 seat 1，等开房者用
-        `claim_host` 认领，避免远程玩家抢先拿到 Host 身份。
+        `claim_host` 认领，避免远程玩家抢先拿到 Host 身份。``name`` 是玩家
+        入房消息里带的名称，随 seat 记下（纯模型，不做 trim / 校验，空值不记）。
         """
         if self.started:
             raise LobbyError("对局已开始")
@@ -54,12 +58,13 @@ class Lobby:
             raise LobbyError("房间已满")
         self._seats[seat] = conn
         self._conns[conn] = seat
+        self._set_name(seat, name)
         if seat == HOST_SEAT:
             # Host 始终准备。
             self._ready.add(seat)
         return seat
 
-    def claim_host(self, conn):
+    def claim_host(self, conn, name=None):
         """开房者认领预留的 seat 1（已在其他 seat 的连接会被挪到 seat 1）。"""
         if not self.reserve_host:
             raise LobbyError("该房间未预留 Host 座位")
@@ -73,8 +78,10 @@ class Lobby:
         if current is not None:
             del self._seats[current]
             self._ready.discard(current)
+            self._names.pop(current, None)
         self._seats[HOST_SEAT] = conn
         self._conns[conn] = HOST_SEAT
+        self._set_name(HOST_SEAT, name)
         self._ready.add(HOST_SEAT)
         return HOST_SEAT
 
@@ -94,6 +101,7 @@ class Lobby:
             return None
         del self._seats[seat]
         self._ready.discard(seat)
+        self._names.pop(seat, None)
         return seat
 
     def seat_of(self, conn):
@@ -101,6 +109,16 @@ class Lobby:
 
     def conn_of(self, seat):
         return self._seats.get(seat)
+
+    def name_of(self, seat):
+        """该 seat 玩家入房时报的名称；没报过（或座位空着）返回 None。"""
+        return self._names.get(seat)
+
+    def _set_name(self, seat, name):
+        if name:
+            self._names[seat] = name
+        else:
+            self._names.pop(seat, None)
 
     @property
     def host_connected(self):

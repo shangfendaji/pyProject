@@ -71,12 +71,15 @@ class LoopbackClient:
         self.sock.close()
 
 
-def connect(server, claim_token=None):
+def connect(server, claim_token=None, name=None):
     client = LoopbackClient(server.port)
     if claim_token is None:
-        client.send_message({"type": "hello"})
+        join = {"type": "hello"}
     else:
-        client.send_message({"type": "claim_host", "token": claim_token})
+        join = {"type": "claim_host", "token": claim_token}
+    if name is not None:
+        join["name"] = name
+    client.send_message(join)
     return client
 
 
@@ -185,6 +188,128 @@ def test_all_ready_start_broadcasts_started_to_everyone():
         assert started_first["seats"] == [1, 2]
         assert started_second["seats"] == [1, 2]
         assert server.lobby.started is True
+    finally:
+        server.stop()
+
+
+def test_start_writes_join_names_into_characters():
+    server = Server(make_session(), port=0).start()
+    try:
+        first = connect(server, name="甲")
+        second = connect(server, name="乙")
+        welcome(first)
+        welcome(second)
+        second.send_ready()
+        lobby_of(first, lambda message: message["can_start"] is True)
+
+        first.send_start()
+
+        assert (
+            first.recv_until(lambda message: message.get("type") == "started")
+            is not None
+        )
+        assert [player.name for player in server.session.players] == ["甲", "乙"]
+
+        # 名称写回角色后，后续快照广播直接带新名字，不需要额外字段。
+        first.send_message({"type": "intent", "intent": {"type": "end_turn"}})
+        view = first.recv_until(
+            lambda message: message.get("type") == "broadcast"
+            and message.get("players")
+        )
+        assert [player["name"] for player in view["players"]] == ["甲", "乙"]
+    finally:
+        server.stop()
+
+
+def test_missing_or_blank_join_name_keeps_original_character_name():
+    server = Server(make_session(), port=0).start()
+    try:
+        first = connect(server)
+        second = connect(server, name="   ")
+        welcome(first)
+        welcome(second)
+        second.send_ready()
+        lobby_of(first, lambda message: message["can_start"] is True)
+
+        first.send_start()
+
+        assert (
+            first.recv_until(lambda message: message.get("type") == "started")
+            is not None
+        )
+        assert [player.name for player in server.session.players] == ["玩家1", "玩家2"]
+        assert server.lobby.name_of(1) is None
+    finally:
+        server.stop()
+
+
+def test_non_string_join_name_is_rejected():
+    server = Server(make_session(), port=0).start()
+    try:
+        client = LoopbackClient(server.port)
+        client.send_message({"type": "hello", "name": 123})
+
+        reply = client.recv()
+        assert reply["type"] == "error"
+        assert "name 需为字符串" in reply["message"]
+        # 拒绝后的断开由 _reject 统一处理，已由 test_room_full_rejection_is_delivered_reliably 覆盖。
+        client.close()
+    finally:
+        server.stop()
+
+
+def test_overlong_join_name_is_rejected():
+    server = Server(make_session(), port=0).start()
+    try:
+        client = LoopbackClient(server.port)
+        client.send_message({"type": "hello", "name": "名" * 33})
+
+        reply = client.recv()
+        assert reply["type"] == "error"
+        assert "name 过长" in reply["message"]
+        client.close()
+
+        # 上限内的名称照常入房并记下。
+        ok = connect(server, name="名" * 32)
+        welcome(ok)
+        assert server.lobby.name_of(1) == "名" * 32
+        ok.close()
+    finally:
+        server.stop()
+
+
+def test_host_claim_name_is_written_to_host_character():
+    server = Server(make_session(), port=0, reserve_host=True).start()
+    try:
+        host = connect(server, claim_token=server.host_token, name="Host甲")
+        guest = connect(server, name="乙")
+        welcome(host)
+        welcome(guest)
+        guest.send_ready()
+        lobby_of(host, lambda message: message["can_start"] is True)
+
+        host.send_start()
+
+        assert (
+            host.recv_until(lambda message: message.get("type") == "started")
+            is not None
+        )
+        assert [player.name for player in server.session.players] == ["Host甲", "乙"]
+    finally:
+        server.stop()
+
+
+def test_name_is_only_checked_on_join_messages():
+    """非入房消息不校验 name，回的是「请先加入房间」。"""
+    server = Server(make_session(), port=0).start()
+    try:
+        client = LoopbackClient(server.port)
+        client.send_message({"type": "ready", "ready": True, "name": 123})
+
+        reply = client.recv()
+        assert reply["type"] == "error"
+        assert "请先加入房间" in reply["message"]
+        client.close()
     finally:
         server.stop()
 
