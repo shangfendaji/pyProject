@@ -560,6 +560,8 @@ def test_enemy_turn_scripted_move_miss_then_player_counterattack_kills():
 
     # 第二次是玩家反击：d20=10+3 命中 AC10，伤害 d6=4+力量3=7 ≥ 剩余5。
     # v1.3: 清完杂兵回 EXPLORE 等待撤离。
+    # 注意：combat_session() 手动注入 phase=enemies 绕过 _enter_combat，
+    # 所以 spawn 推断不会触发 → boss_defeated 保持初始保守 False。
     assert victory["phase"] == PHASE_EXPLORE
     assert victory["outcome"] is None
     assert victory["boss_defeated"] is False

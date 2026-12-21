@@ -116,7 +116,7 @@ def test_real_session_attack_turns_enemy_ai_and_win_use_combat_resolver():
     assert session.phase == PHASE_EXPLORE and session.outcome is None
     assert session.enemies == []
     assert second["phase"] == PHASE_EXPLORE and second["outcome"] is None
-    assert second["boss_defeated"] is False
+    assert second["boss_defeated"] is True  # G1: spawn 无 Boss → 推断 True
     assert second["current_seat"] == 1 and second["players"][0]["downed"] is False
     assert rng.calls == [(1, 20), (1, 6), (1, 20), (1, 20), (1, 6)]
     assert rng.values == []

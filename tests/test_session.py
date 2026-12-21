@@ -479,10 +479,11 @@ def test_clearing_all_enemies_wins_when_there_is_no_boss():
     game.step({"type": "end_turn"})
     result = game.step({"type": "action", "action": "attack", "target": 1})
 
-    # v1.3: 无 Boss 遭遇战清完 → 回 EXPLORE，不置 boss_defeated
+    # v1.3 + G1 边界修复: 无 Boss 遭遇战清完 → 回 EXPLORE，
+    # 且 _enter_combat 根据 spawn 无 Boss 推断 boss_defeated=True。
     assert game.phase == session_module.PHASE_EXPLORE
     assert game.outcome is None
-    assert game.boss_defeated is False
+    assert game.boss_defeated is True
     assert game.enemies == []
     assert "敌人全灭，返回探索阶段" in result["log"]
 
