@@ -235,12 +235,18 @@ def test_server_broadcasts_next_chapter_to_clients():
         assert second[0]["next_chapter"] == "chapter2"
 
         # intent 结算广播：快照字段同样透传。
+        # 只看 type=broadcast 的消息：client_b 加入引起的 lobby 广播可能晚到，
+        # 且 lobby 消息本来就没有 next_chapter 键。
         first.clear()
         second.clear()
         client_a.send_intent({"type": "end_turn"})
         assert wait_until(
-            lambda: second
-            and all(m["next_chapter"] == "chapter2" for m in first + second)
+            lambda: any(m.get("type") == "broadcast" for m in second)
+            and all(
+                m.get("next_chapter") == "chapter2"
+                for m in first + second
+                if m.get("type") == "broadcast"
+            )
         )
     finally:
         client_a.close()
