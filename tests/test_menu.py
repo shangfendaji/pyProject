@@ -205,6 +205,44 @@ def test_render_shows_selected_players_port_and_error():
     assert "返回" in canvas.texts
 
 
+def test_create_page_defaults_to_new_game_and_lists_both_modes():
+    menu = MainMenu()
+    menu.open(SCREEN_CREATE)
+    canvas = RecordingCanvas()
+
+    menu_module.render(canvas, menu)
+
+    assert menu.load_save is False
+    assert "新开游戏" in canvas.texts
+    assert "加载存档" in canvas.texts
+    assert menu.confirm().load_save is False
+
+
+def test_clicking_mode_buttons_switches_between_new_and_load():
+    menu = MainMenu()
+    menu.open(SCREEN_CREATE)
+
+    click(menu, menu_module.mode_rects()[True])
+    assert menu.load_save is True
+    assert menu.confirm().load_save is True
+
+    click(menu, menu_module.mode_rects()[False])
+    assert menu.load_save is False
+    assert menu.confirm().load_save is False
+
+
+def test_save_mode_is_remembered_after_leaving_create_page():
+    menu = MainMenu()
+    menu.open(SCREEN_CREATE)
+    menu.set_save_mode(True)
+
+    menu.back()
+    menu.open(SCREEN_CREATE)
+
+    assert menu.load_save is True
+    assert menu.error == ""
+
+
 def test_parse_address_accepts_host_only_and_rejects_bad_port():
     assert menu_module.parse_address("10.0.0.2") == (
         "10.0.0.2",

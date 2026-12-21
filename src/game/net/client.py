@@ -11,6 +11,7 @@ import socket
 import threading
 
 from game.net import protocol
+from game.net.event_popup import EVENT_ACK, EVENT_CONFIRM
 
 INTENT = "intent"
 READY = "ready"
@@ -136,6 +137,20 @@ class Client:
     def send_start(self):
         """请求开局（仅 Host 有效，服务器会校验准备状态）。"""
         self.send_message({"type": START})
+
+    def send_event_confirm(self, event_id=None):
+        """事件描述弹窗「确定（掷骰）」；只有触发者能发，掷骰由 Host 执行。"""
+        message = {"type": EVENT_CONFIRM}
+        if event_id is not None:
+            message["event_id"] = event_id
+        self.send_message(message)
+
+    def send_event_ack(self, event_id=None):
+        """事件结果弹窗「确定」；全员确认后 Host 关闭弹窗、继续回合。"""
+        message = {"type": EVENT_ACK}
+        if event_id is not None:
+            message["event_id"] = event_id
+        self.send_message(message)
 
     # ---- 接收 ----
 
