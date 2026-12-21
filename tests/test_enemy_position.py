@@ -479,7 +479,7 @@ def test_ranged_attack_inside_range_still_requires_clear_line_of_sight():
     cells[(1, 0)] = Cell()
     rng.values[:] = [10, 4]
     detail = resolver.resolve("attack", ranger, target)
-    assert target.hp == 1  # 命中修正 4+2=6，10+6 ≥ AC11；伤害 4+力量1
+    assert target.hp == 2  # 命中修正 0+2=2，10+2 ≥ AC11；伤害 4+力量0
     assert rng.calls == [(1, 20), (1, 6)]
     assert "命中" in detail["log"][0]
 
@@ -547,7 +547,7 @@ def test_enemy_turn_scripted_move_miss_then_player_counterattack_kills():
     # 杂兵移动力3：4→3→2→1，停在相邻格；第一次攻击 d20=1 失手。
     assert (goblin.x, goblin.y) == (1, 0)
     assert goblin.move_points == 0
-    assert hero.hp == hero.max_hp == 24
+    assert hero.hp == hero.max_hp == 28
     assert rng.calls == [(1, 20)]
     assert after_enemy["phase"] == PHASE_COMBAT
     assert after_enemy["side"] == SIDE_PLAYERS
@@ -581,7 +581,7 @@ def test_enemy_already_in_range_stays_put_resets_move_points_and_attacks():
 
     assert (goblin.x, goblin.y) == (1, 0)
     assert goblin.move_points == 3  # 回合开始按模板重置
-    assert hero.hp == 18  # 自然20暴击，敌人伤害 d6 取满值6（敌人不加力量）
+    assert hero.hp == 22  # 自然20暴击，敌人伤害 d6 取满值6（敌人不加力量）
     assert rng.calls == [(1, 20)]  # 暴击取满不消耗第二颗骰
     assert not any("移动到" in line for line in result["log"])
     assert result["current_seat"] == hero.seat
@@ -601,7 +601,7 @@ def test_enemy_moves_partially_around_wall_but_still_cannot_attack():
     # 起始直线被墙挡，BFS 只能从下方缺口绕：走3步到(2,3)后力尽。
     assert (archer.x, archer.y) == (2, 3)
     assert archer.move_points == 0
-    assert hero.hp == hero.max_hp == 24
+    assert hero.hp == hero.max_hp == 28
     assert rng.calls == []  # 距玩家4格且射程3，没有可攻击目标，不掷骰
     assert any("移动到 (2, 3)" in line for line in result["log"])
     assert any("没有射程内且视线通畅" in line for line in result["log"])
@@ -642,7 +642,7 @@ def test_downed_player_still_occupies_cell_and_blocks_enemy_pathing():
     assert downed.down is True and downed.hp == 0
     assert (goblin.x, goblin.y) == (0, 0)  # 不能越过倒地者所在的(1,0)
     assert goblin.move_points == 3
-    assert alive.hp == alive.max_hp == 24
+    assert alive.hp == alive.max_hp == 28
     assert rng.calls == []  # 没有相邻存活玩家，不攻击也不掷骰
     assert any("没有射程内且视线通畅" in line for line in result["log"])
     assert result["current_seat"] == alive.seat
@@ -834,10 +834,10 @@ def test_archer_in_range_with_clear_line_of_sight_attacks_in_enemy_round():
 
     result = session.step({"type": "end_turn"})
 
-    # 距离 3 在射手射程内且视线通畅：原地攻击，15+2≥16 命中，d6=4 扣血。
+    # 距离 3 在射手射程内且视线通畅：原地攻击，15+2≥11 命中，d6=4 扣血。
     assert (archer.x, archer.y) == (0, 0)
     assert archer.move_points == 3
-    assert hero.hp == hero.max_hp - 4 == 20
+    assert hero.hp == hero.max_hp - 4 == 24
     assert rng.calls == [(1, 20), (1, 6)]
     assert any("命中" in line for line in result["log"])
     assert not any("移动到" in line for line in result["log"])

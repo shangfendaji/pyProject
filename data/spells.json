@@ -1,0 +1,57 @@
+[
+  {
+    "id": "fire_bolt",
+    "name": "火焰箭",
+    "roles": ["法师"],
+    "kind": "damage",
+    "cost": 2,
+    "attribute": "智力",
+    "damage_dice": "1d6",
+    "range": 3,
+    "description": "掷出一团火焰，命中后造成 1d6 + 智力调整值伤害。"
+  },
+  {
+    "id": "frost_cone",
+    "name": "寒冰锥",
+    "roles": ["法师"],
+    "kind": "damage",
+    "cost": 3,
+    "attribute": "智力",
+    "damage_dice": "2d4",
+    "range": 2,
+    "description": "喷出刺骨寒气，命中后造成 2d4 + 智力调整值伤害。"
+  },
+  {
+    "id": "hunters_mark",
+    "name": "猎人印记",
+    "roles": ["游侠"],
+    "kind": "damage",
+    "cost": 2,
+    "attribute": "感知",
+    "damage_dice": "1d6",
+    "range": 4,
+    "description": "标记猎物后追猎一击，命中后造成 1d6 + 感知调整值伤害。"
+  },
+  {
+    "id": "cure_wounds",
+    "name": "治疗术",
+    "roles": ["医师"],
+    "kind": "heal",
+    "cost": 2,
+    "attribute": "感知",
+    "heal_dice": "1d8",
+    "range": 3,
+    "description": "神圣光芒笼罩伤口，恢复一名队友 1d8 + 感知调整值 HP。"
+  },
+  {
+    "id": "sacred_flame",
+    "name": "圣光弹",
+    "roles": ["医师"],
+    "kind": "damage",
+    "cost": 2,
+    "attribute": "感知",
+    "damage_dice": "1d6",
+    "range": 3,
+    "description": "召下圣光灼烧敌人，命中后造成 1d6 + 感知调整值伤害。"
+  }
+]

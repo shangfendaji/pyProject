@@ -1,0 +1,80 @@
+[
+  {
+    "id": "power_strike",
+    "name": "强力打击",
+    "roles": ["战士"],
+    "kind": "damage",
+    "cost": 3,
+    "attribute": "力量",
+    "damage_dice": "1d8",
+    "range": 1,
+    "description": "以全力挥击近身敌人，命中后造成 1d8 + 力量调整值伤害。"
+  },
+  {
+    "id": "second_wind",
+    "name": "回气",
+    "roles": ["战士"],
+    "kind": "heal",
+    "cost": 2,
+    "attribute": "体质",
+    "heal_dice": "1d6",
+    "range": 0,
+    "target_self": true,
+    "description": "战士们苦战的喘息之机，恢复自身 1d6 + 体质调整值 HP。"
+  },
+  {
+    "id": "precise_shot",
+    "name": "精准射击",
+    "roles": ["游侠"],
+    "kind": "damage",
+    "cost": 3,
+    "attribute": "敏捷",
+    "damage_dice": "1d8",
+    "range": 4,
+    "description": "屏息瞄准后的一箭，命中后造成 1d8 + 敏捷调整值伤害。"
+  },
+  {
+    "id": "field_dressing",
+    "name": "急救",
+    "roles": ["游侠"],
+    "kind": "heal",
+    "cost": 2,
+    "attribute": "感知",
+    "heal_dice": "1d6",
+    "range": 1,
+    "description": "野外包扎，恢复一名队友 1d6 + 感知调整值 HP。"
+  },
+  {
+    "id": "arcane_blow",
+    "name": "奥术冲击",
+    "roles": ["法师"],
+    "kind": "damage",
+    "cost": 2,
+    "attribute": "智力",
+    "damage_dice": "1d6",
+    "range": 3,
+    "description": "凝聚魔力放出冲击波，命中后造成 1d6 + 智力调整值伤害。"
+  },
+  {
+    "id": "healing_touch",
+    "name": "疗愈之触",
+    "roles": ["医师"],
+    "kind": "heal",
+    "cost": 3,
+    "attribute": "感知",
+    "heal_dice": "1d8",
+    "range": 1,
+    "description": "以手触伤处祈祷，恢复一名队友 1d8 + 感知调整值 HP。"
+  },
+  {
+    "id": "rebuke",
+    "name": "惩戒",
+    "roles": ["医师"],
+    "kind": "damage",
+    "cost": 2,
+    "attribute": "感知",
+    "damage_dice": "1d6",
+    "range": 2,
+    "description": "以神威斥责敌人，命中后造成 1d6 + 感知调整值伤害。"
+  }
+]
