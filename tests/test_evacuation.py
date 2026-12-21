@@ -441,6 +441,31 @@ def test_evacuated_player_skipped_in_turn_rotation():
     assert session.current_seat == 2
 
 
+def test_enemy_round_targets_only_unevacuated_players():
+    cells = _cells_with_exit(width=5, height=3, exit_positions=((4, 0),))
+    players = _players((1, 4, 0), (2, 1, 1))
+    resolver = _RecordingResolver()
+    session = session_module.GameSession(
+        "chapter1", cells, players, resolver=resolver,
+    )
+    session.boss_defeated = True
+
+    session.step({"type": "action", "action": "evacuate"})
+    assert players[0].evacuated is True
+    assert session.current_seat == 2
+
+    # 进入一场战斗；敌人由状态机正常摆放。
+    session._enter_combat(["杂兵"], origin=(1, 1))
+    assert session.phase == session_module.PHASE_COMBAT
+    assert len(session.enemies) == 1
+
+    session._run_enemy_round([])
+    enemy_calls = [call for call in resolver.calls if call[0] == "enemy_turn"]
+    assert len(enemy_calls) == 1
+    assert enemy_calls[0][1] is session.enemies[0]
+    assert enemy_calls[0][2] == [players[1]]  # 已撤离的 P1 不在候选目标中
+
+
 # ============================================================
 # 9. Boss 战 / 普通遭遇战的完整状态机流程
 # ============================================================
