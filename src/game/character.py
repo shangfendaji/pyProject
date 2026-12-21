@@ -260,10 +260,13 @@ class PlayerCharacter:
     def from_dict(cls, data: dict[str, Any]) -> "PlayerCharacter":
         """从 to_dict 输出还原。
 
+        attributes 是派生值的唯一事实源：max_hp/move/attack/strength/ac/
+        max_stamina/max_mana 一律由 attributes 重算，不沿用存档里的旧值——
+        避免「ability_mod 与 attack 两个力量修正打架」。
+
         旧存档兼容：
-        - 缺 attributes 时用职业默认属性重新派生 max_hp/move/attack/strength/ac；
-          若旧存档带这些派生字段则优先沿用旧值（保留当时的数值）。
-        - 缺 stamina/mana 字段时默认为上限。
+        - 缺 attributes 时用职业默认属性，派生值随新公式迁移。
+        - 缺 stamina/mana 字段时默认为上限；hp 保留旧值并 clamp 到 [0, max_hp]。
         - 缺 weapon_name / evacuated 按 None / False。
         """
         role = data["role"]
@@ -278,18 +281,17 @@ class PlayerCharacter:
         obj.seat = seat
         obj.attributes = dict(attributes)
 
-        # 派生字段：旧存档带值沿用，否则按统一派生公式重算
         derived = cls._derive_stats(obj.attributes, tmpl)
-        obj.max_hp = data.get("max_hp", derived["max_hp"])
-        obj.hp = data["hp"]
-        obj.move = data.get("move", derived["move"])
-        obj.attack = data.get("attack", derived["attack"])
-        obj.strength = data.get("strength", derived["strength"])
-        obj.ac = data.get("ac", derived["ac"])
-        obj.max_stamina = data.get("max_stamina", derived["max_stamina"])
-        obj.stamina = data.get("stamina", obj.max_stamina)
-        obj.max_mana = data.get("max_mana", derived["max_mana"])
-        obj.mana = data.get("mana", obj.max_mana)
+        obj.max_hp = derived["max_hp"]
+        obj.hp = min(max(0, data["hp"]), obj.max_hp)
+        obj.move = derived["move"]
+        obj.attack = derived["attack"]
+        obj.strength = derived["strength"]
+        obj.ac = derived["ac"]
+        obj.max_stamina = derived["max_stamina"]
+        obj.stamina = min(data.get("stamina", obj.max_stamina), obj.max_stamina)
+        obj.max_mana = derived["max_mana"]
+        obj.mana = min(data.get("mana", obj.max_mana), obj.max_mana)
 
         obj.weapon_name = data.get("weapon_name")
         obj.weapon = (

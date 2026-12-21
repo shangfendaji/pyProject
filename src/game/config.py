@@ -24,13 +24,12 @@ DISTANCE_MANHATTAN = "manhattan"
 # ---- 角色（职业） ----
 # v1.4：职业不再写死 HP/移动力/命中/伤害/AC 定值，全部改由六大属性派生。
 # 字段：hp_bonus(HP加值), stamina_bonus(体力加值), mana_bonus(魔力加值),
-#       skills/spells(技能/法术槽位，id 对应 data/skills.json / spells.json),
 #       default_attributes(快速开局默认属性，角色创建界面走完整 33 点分配)
+# 职业可用技能/法术不在此重复维护——data/skills.json / spells.json 的
+# roles 数组是唯一事实源，用 skills_for_role / spells_for_role 反查。
 ROLES = {
     "战士": {
         "hp_bonus": 6, "stamina_bonus": 3, "mana_bonus": 0,
-        "skills": ["power_strike", "second_wind", "bandage"],
-        "spells": [],
         "default_attributes": {
             "力量": 16, "敏捷": 12, "体质": 12,
             "智力": 5, "感知": 8, "魅力": 10,
@@ -38,8 +37,6 @@ ROLES = {
     },
     "游侠": {
         "hp_bonus": 4, "stamina_bonus": 2, "mana_bonus": 0,
-        "skills": ["precise_shot", "field_dressing", "bandage"],
-        "spells": ["hunters_mark"],
         "default_attributes": {
             "力量": 10, "敏捷": 16, "体质": 10,
             "智力": 8, "感知": 12, "魅力": 7,
@@ -47,8 +44,6 @@ ROLES = {
     },
     "法师": {
         "hp_bonus": -4, "stamina_bonus": -2, "mana_bonus": 6,
-        "skills": ["arcane_blow", "bandage"],
-        "spells": ["fire_bolt", "frost_cone", "mend"],
         "default_attributes": {
             "力量": 10, "敏捷": 12, "体质": 8,
             "智力": 16, "感知": 12, "魅力": 5,
@@ -56,8 +51,6 @@ ROLES = {
     },
     "医师": {
         "hp_bonus": 0, "stamina_bonus": 0, "mana_bonus": 3,
-        "skills": ["healing_touch", "rebuke", "bandage"],
-        "spells": ["cure_wounds", "sacred_flame"],
         "default_attributes": {
             "力量": 8, "敏捷": 12, "体质": 12,
             "智力": 10, "感知": 16, "魅力": 5,
@@ -108,3 +101,13 @@ def load_spells() -> list[dict]:
     """加载法术数据表（data/spells.json）。"""
     with (_DATA_DIR / "spells.json").open("r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def skills_for_role(role: str) -> list[dict]:
+    """该职业可用的技能列表（数据表 roles 数组为唯一事实源）。"""
+    return [e for e in load_skills() if role in e["roles"]]
+
+
+def spells_for_role(role: str) -> list[dict]:
+    """该职业可用的法术列表（数据表 roles 数组为唯一事实源）。"""
+    return [e for e in load_spells() if role in e["roles"]]

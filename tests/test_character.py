@@ -311,13 +311,11 @@ class TestDamageHealDownRevive:
         assert p.hp == 7
         assert p.is_down() is False
 
-        # 奇数 max_hp=23 → 12（旧存档字段沿用）
-        p2 = PlayerCharacter.from_dict({
-            "name": "测试", "role": "战士", "seat": 1,
-            "hp": 0, "max_hp": 23, "move": 3, "attack": 2,
-            "strength": 3, "ac": 16, "weapon_name": None,
-            "x": 0, "y": 0, "down": True,
-        })
+        # 奇数 max_hp=23 → 12（直接构造特定状态）
+        p2 = PlayerCharacter("测试", "战士", 1)
+        p2.max_hp = 23
+        p2.hp = 0
+        p2.down = True
         assert p2.revive() == 12
         assert p2.hp == 12
 
@@ -395,18 +393,35 @@ class TestSerializationRoundtrip:
         p = PlayerCharacter.from_dict(old)
         assert p.is_down() is True
 
-    def test_legacy_save_keeps_old_derived_values(self):
-        """旧存档缺 attributes 时用默认属性，但派生字段沿用旧值。"""
+    def test_legacy_save_derived_values_recomputed(self):
+        """旧存档缺 attributes 时用默认属性重算派生值（attributes 唯一事实源）。
+
+        旧派生字段（max_hp=24/attack=2/ac=16）被丢弃并迁移到新公式，
+        保证 ability_mod 与 attack 不会互相矛盾。
+        """
         old = {
             "name": "丁铭", "role": "战士", "seat": 1,
             "hp": 20, "max_hp": 24, "move": 3, "attack": 2,
             "strength": 3, "ac": 16, "weapon_name": None, "down": False,
         }
         p = PlayerCharacter.from_dict(old)
-        assert p.max_hp == 24      # 沿用旧存档值，不重算
-        assert p.ac == 16
-        assert p.attack == 2
         assert p.attributes["力量"] == 16  # 属性用职业默认
+        assert p.max_hp == 28              # 重算，不再沿用 24
+        assert p.ac == 11                  # 重算，不再沿用 16
+        assert p.attack == 3               # 重算，与 ability_mod("力量") 一致
+        assert p.attack == p.ability_mod("力量")
+        assert p.strength == p.ability_mod("力量")
+        assert p.hp == 20                  # hp 旧值保留（未超新上限）
+
+    def test_from_dict_hp_clamped_to_max_hp(self):
+        """存档 hp 异常超过 max_hp 时截断到上限。"""
+        data = {
+            "name": "丁铭", "role": "战士", "seat": 1,
+            "hp": 999, "max_hp": 24, "move": 3, "attack": 2,
+            "strength": 3, "ac": 16, "weapon_name": None, "down": False,
+        }
+        p = PlayerCharacter.from_dict(data)
+        assert p.hp == p.max_hp == 28
 
     def test_legacy_save_stamina_mana_default_to_max(self):
         """旧存档缺体力/魔力字段时默认为上限。"""
@@ -428,7 +443,7 @@ class TestSerializationRoundtrip:
         }
         p = PlayerCharacter.from_dict(data)
         assert p.weapon is config.WEAPONS["长弓"]
-        assert p.hit_bonus == 2 + 2  # 旧 attack=2 + 长弓 2
+        assert p.hit_bonus == 3 + 2  # 重算 attack=3 + 长弓 2
         assert p.weapon_range == 4
 
 
