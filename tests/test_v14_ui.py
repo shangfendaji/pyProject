@@ -203,6 +203,29 @@ def test_avatar_is_56_and_collapsed_card_is_60_to_70_high():
     assert any(size == 56 for _x, _y, _path, size, _w, _h in canvas.images)
 
 
+def test_hit_and_damage_use_weapon_totals_when_snapshot_has_them():
+    """GLOSSARY「命中修正」「伤害」：命中=力量调整值+武器加成，伤害=伤害骰+力量调整值。"""
+    stats = render.player_card_stats(
+        {
+            "hp": 24,
+            "max_hp": 24,
+            "ac": 16,
+            "move": 3,
+            "attack": 3,
+            "strength": 3,
+            "hit_bonus": 4,
+            "damage_dice": "1d6",
+        }
+    )
+    assert stats["hit"] == 4
+    assert stats["damage"] == "1d6+3"
+
+    # 旧快照只有 attack/strength 时退回原值，不报错。
+    legacy = render.player_card_stats({"attack": 3, "strength": 3})
+    assert legacy["hit"] == 3
+    assert legacy["damage"] == 3
+
+
 def test_ready_tag_comes_from_lobby_snapshot():
     chapter_map = load_map("chapter1")
     view = make_view(
@@ -388,9 +411,11 @@ def test_snapshot_carries_v14_card_fields():
         "力量", "敏捷", "体质", "智力", "感知", "魅力"
     }
     for key in ("ac", "move", "attack", "strength", "stamina", "max_stamina",
-                "mana", "max_mana"):
+                "mana", "max_mana", "hit_bonus", "damage_dice"):
         assert key in player_view
     assert player_view["ac"] == game_session.players[0].ac
+    assert player_view["hit_bonus"] == game_session.players[0].hit_bonus
+    assert player_view["damage_dice"] == game_session.players[0].damage_dice
 
 
 # ---- 控制器接线：信息卡展开是纯本地状态 ----

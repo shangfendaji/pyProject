@@ -440,18 +440,36 @@ def _pool_text(player, key, max_key):
 
 
 def player_card_stats(player):
-    """信息卡收起时显示的 7 个战斗常用值；字段缺失（旧快照）显示 —。"""
+    """信息卡收起时显示的 7 个战斗常用值；字段缺失（旧快照）显示 —。
+
+    「命中」取总命中修正（力量调整值 + 武器加成，GLOSSARY「命中修正」），
+    「伤害」取伤害骰 + 力量调整值（GLOSSARY「伤害」）；快照没带武器字段时
+    退回角色自身的 attack / strength。
+    """
 
     def stat(key):
         value = player.get(key)
         return "—" if value is None else value
 
+    hit = player.get("hit_bonus")
+    if hit is None:
+        hit = player.get("attack")
+    dice = player.get("damage_dice")
+    strength = player.get("strength")
+    if dice:
+        if strength is None:
+            damage = dice
+        else:
+            damage = f"{dice}{int(strength):+d}"
+    else:
+        damage = "—" if strength is None else strength
+
     return {
         "hp": f"{player.get('hp', 0)}/{player.get('max_hp', 0)}",
         "ac": stat("ac"),
         "move": stat("move"),
-        "hit": stat("attack"),
-        "damage": stat("strength"),
+        "hit": "—" if hit is None else hit,
+        "damage": damage,
         "stamina": _pool_text(player, "stamina", "max_stamina"),
         "mana": _pool_text(player, "mana", "max_mana"),
     }

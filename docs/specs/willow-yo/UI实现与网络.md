@@ -37,7 +37,7 @@
 
 - 依赖：`game.ui.render` / `game.ui.input`、`game.net`、`game.character`、`game.save`、队长 UI 稿。
 - 对外接口：扩展 `render` / `input` 支持四类界面；网络层名称与事件弹窗广播。
-- 状态机快照（v1.4）：`session._player_view` 在原有字段后追加 `attributes`（六大属性）与 `ac` / `move` / `attack` / `strength` / `stamina` / `max_stamina` / `mana` / `max_mana`，供右侧信息卡直接读取（与 #74 的角色模型对齐）。
+- 状态机快照（v1.4）：`session._player_view` 在原有字段后追加 `attributes`（六大属性）与 `ac` / `move` / `attack` / `strength` / `hit_bonus` / `damage_dice` / `stamina` / `max_stamina` / `mana` / `max_mana`，供右侧信息卡直接读取（与 #74 的角色模型对齐；命中=力量调整值+武器加成、伤害=伤害骰+力量调整值）。
 - 配色枚举：`game.ui.theme.Theme` + `THEMES`（`default` / `dark`）+ `active_theme()` / `use_theme(name)`；`render` 与 `menu` 都从 `active_theme()` 取色，切换只改一处。
 
 ## 6. 不确定项
