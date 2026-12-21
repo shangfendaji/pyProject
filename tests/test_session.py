@@ -443,27 +443,28 @@ def test_downed_enemies_skip_their_turn():
     assert game.current_seat == 1
 
 
-def test_defeating_the_boss_wins_the_battle():
-    def kill_all_attack(action, actor, target):
-        if action == "attack":
+def test_defeating_the_boss_clears_battle_and_returns_to_explore():
+    def kill_boss_attack(action, actor, target):
+        if action == "attack" and target.boss:
             target.hp = 0
         return None
 
     game = start_combat(
-        ["Boss", "杂兵"], [make_player(seat=1)], ScriptedResolver(kill_all_attack)
+        ["Boss", "杂兵"], [make_player(seat=1)], ScriptedResolver(kill_boss_attack)
     )
 
-    # Boss + 杂兵 两个敌人；攻击 target 0（Boss）→ end_turn → 敌人轮完 → 攻击 target 1（杂兵）
-    game.step({"type": "action", "action": "attack", "target": 0})
-    game.step({"type": "end_turn"})
-    game.step({"type": "action", "action": "attack", "target": 1})
-    game.step({"type": "end_turn"})
+    # 原规则：击败 Boss 即战斗胜利，不要求先清掉杂兵。v1.3 只改变胜利后的去向。
+    result = game.step({"type": "action", "action": "attack", "target": 0})
 
-    # v1.3: 击败 Boss + 敌人全灭 → 回 EXPLORE，不是直接 OVER
     assert game.phase == session_module.PHASE_EXPLORE
     assert game.outcome is None
     assert game.boss_defeated is True
     assert game.enemies == []
+    assert result["boss_defeated"] is True
+    assert "击败 Boss，返回探索阶段" in result["log"]
+    # 本回合移动力重新发放，战斗结果不是结束阶段。
+    assert game.current_seat == 1
+    assert game.move_points[1] == game.players[0].move
 
 
 def test_clearing_all_enemies_wins_when_there_is_no_boss():
@@ -553,15 +554,7 @@ def test_explore_move_then_combat_to_victory_is_reproducible():
         snapshots.append(
             game.step({"type": "action", "action": "attack", "target": 0})
         )
-        snapshots.append(
-            game.step({"type": "end_turn"})
-        )
-        snapshots.append(
-            game.step({"type": "action", "action": "attack", "target": 1})
-        )
-        snapshots.append(
-            game.step({"type": "end_turn"})
-        )
+        snapshots.append(game.step({"type": "end_turn"}))
         return snapshots
 
     first, second = play(), play()
@@ -570,12 +563,12 @@ def test_explore_move_then_combat_to_victory_is_reproducible():
     assert [snap["phase"] for snap in first] == [
         session_module.PHASE_EXPLORE,
         session_module.PHASE_COMBAT,
-        session_module.PHASE_COMBAT,   # 杀 Boss，杂兵还在
-        session_module.PHASE_COMBAT,   # end_turn → 敌人轮完 → 回玩家
-        session_module.PHASE_EXPLORE,  # 杀杂兵 → 敌人全灭 → 回探索
+        session_module.PHASE_EXPLORE,  # 击败 Boss：杂兵仍在也清场回探索
         session_module.PHASE_EXPLORE,  # end_turn 正常探索换座
     ]
-    # v1.3: 击败 Boss + 清完敌人 → 回 EXPLORE 等撤离；outcome 仍为 None
+    # v1.3: 击败 Boss 后回 EXPLORE 等撤离；outcome 仍为 None
+    assert first[2]["boss_defeated"] is True
+    assert first[2]["enemies"] == []
     assert first[-1]["outcome"] is None
     assert first[-1]["boss_defeated"] is True
 
