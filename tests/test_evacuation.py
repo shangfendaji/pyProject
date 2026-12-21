@@ -272,16 +272,69 @@ def test_evacuated_player_skipped_in_turn_rotation():
 
 
 # ============================================================
-# 8. 无 Boss 章节：boss_defeated 保持 False，撤离被拒
+# 8. Boss 章节检测三态（_scan_boss_presence + 三态赋值）
 # ============================================================
 
-def test_evacuate_requires_boss_defeated_no_auto_true():
+def _make_engine(events_dict):
+    """用临时 JSON 构造一个最小 EventEngine。"""
+    import tempfile, json
+    from pathlib import Path
+    from game.event import EventEngine
+    tmp = tempfile.TemporaryDirectory()
+    tmp_path = Path(tmp.name)
+    chapter_json = tmp_path / "chapterX.json"
+    chapter_json.write_text(
+        json.dumps({"chapter": "chapterX", "events": events_dict}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    engine = EventEngine("chapterX", events_dir=tmp_path)
+    engine._tmpdir = tmp  # 持有以防被 GC 清理
+    return engine
+
+
+def test_boss_scan_none_when_no_event_engine():
+    """event_engine=None 时保守 False，靠 _enter_combat 动态推断。"""
     cells = _cells_with_exit()
     players = _players((1, 4, 0))
-    session = session_module.GameSession(
-        "chapter1", cells, players, resolver=None,
-    )
-    # 没有经历 Boss 战 → boss_defeated 默认 False
+    session = session_module.GameSession("chapter1", cells, players, resolver=None)
+    assert session.has_boss_chapter is False
     assert session.boss_defeated is False
     with pytest.raises(session_module.SessionError, match="Boss 未击败"):
         session.step({"type": "action", "action": "evacuate"})
+
+
+def test_boss_scan_true_when_chapter_has_boss():
+    """章节事件 spawn 里有 Boss 模板 → boss_defeated 初始 False（等击败）。"""
+    engine = _make_engine({
+        "E_BOSS": {
+            "title": "Boss 战", "kind": "combat", "once": False,
+            "effect": {"spawn": ["Boss", "杂兵"]},
+        }
+    })
+    cells = _cells_with_exit()
+    players = _players((1, 4, 0))
+    session = session_module.GameSession(
+        "chapter1", cells, players, resolver=None, event_engine=engine,
+    )
+    assert session.has_boss_chapter is True
+    assert session.boss_defeated is False  # 等击败才 True
+
+
+def test_boss_scan_false_when_chapter_has_no_boss():
+    """章节事件 spawn 只有普通敌人 → boss_defeated 初始 True（撤离直接放行）。"""
+    engine = _make_engine({
+        "E_PATROL": {
+            "title": "巡逻遭遇", "kind": "combat", "once": False,
+            "effect": {"spawn": ["杂兵"]},
+        }
+    })
+    cells = _cells_with_exit()
+    players = _players((1, 4, 0))
+    session = session_module.GameSession(
+        "chapter1", cells, players, resolver=None, event_engine=engine,
+    )
+    assert session.has_boss_chapter is False
+    assert session.boss_defeated is True  # 无 Boss 章节自动满足
+    # 撤离应直接放行（无需等"击败 Boss"）
+    session.step({"type": "action", "action": "evacuate"})
+    assert players[0].evacuated is True
