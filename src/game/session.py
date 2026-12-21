@@ -271,16 +271,22 @@ class GameSession:
         抛 SessionError；固定位置已被占据时回退到螺旋空位并记日志。
         返回摆放过程的日志（不进入战斗阶段时不改阶段与当前玩家）。
         """
-        # 动态推断：event_engine 扫描为 None（未知）时，根据实际 spawn 里有没有
-        # Boss 敌人补充 has_boss_chapter / boss_defeated。
-        if not self.has_boss_chapter:
+        # 动态推断：三态 scan_result=None 时，根据实际 spawn 推断。
+        # 发现 Boss → 置 False；spawn 遍历完也没 Boss → 置 True。
+        if not self.has_boss_chapter and self.boss_defeated is False:
+            found_boss = False
             for item in enemy_names:
                 name = item if isinstance(item, str) else item.get("name", "")
                 template = config.ENEMIES.get(name) if name else None
                 if template and template.get("boss", False):
-                    self.has_boss_chapter = True
-                    self.boss_defeated = False
+                    found_boss = True
                     break
+            if found_boss:
+                self.has_boss_chapter = True
+                self.boss_defeated = False
+            else:
+                # scan 未知 + spawn 也无 Boss → 推断为无 Boss 章节
+                self.boss_defeated = True
 
         if origin is None:
             origin = self._position(self._require_current_player())
