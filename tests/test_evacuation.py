@@ -174,8 +174,8 @@ def test_multi_player_sequential_evacuation():
     assert r2["outcome"] == session_module.OUTCOME_WIN
 
 
-def test_multi_player_evacuation_with_downed_companion_not_win():
-    """有同伴倒地时，其他存活玩家全撤离也不过关（倒地者不算满足）。"""
+def test_multi_player_evacuation_with_downed_companion_still_wins():
+    """有同伴倒地时，未倒地玩家全撤离也算过关（spec: 倒地者不算阻塞）。"""
     cells = _cells_with_exit(exit_positions=((4, 0), (4, 1)))
     players = _players((1, 4, 0), (2, 4, 1), (3, 2, 2))
     players[2].hp = 0
@@ -187,12 +187,13 @@ def test_multi_player_evacuation_with_downed_companion_not_win():
 
     # 玩家 1 撤离
     session.step({"type": "action", "action": "evacuate"})
-    # 玩家 2 撤离（现在是 current_seat）
-    session.step({"type": "action", "action": "evacuate"})
+    # 玩家 2 撤离
+    r2 = session.step({"type": "action", "action": "evacuate"})
 
-    # 还有倒地玩家 3 未撤离 → 不过关
-    assert session.phase == session_module.PHASE_EXPLORE
-    assert session.outcome is None
+    # 倒地者不算阻塞过关 → 应该触发 PHASE_OVER + OUTCOME_WIN
+    assert session.phase == session_module.PHASE_OVER
+    assert session.outcome == session_module.OUTCOME_WIN
+    assert r2["outcome"] == session_module.OUTCOME_WIN
 
 
 # ============================================================
