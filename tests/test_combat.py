@@ -220,7 +220,7 @@ def test_resolver_player_attack_fumble_leaves_enemy_untouched():
 
 
 def test_resolver_player_attack_normal_miss_leaves_enemy_untouched():
-    rng = ScriptedRng([2])  # 2 + 战士命中修正 3 = 5 < 杂兵 AC 10
+    rng = ScriptedRng([2])  # 2 + 战士命中修正 4 = 6 < 杂兵 AC 10
     resolver = CombatResolver(rng)
     enemy = make_enemy()
 
@@ -228,7 +228,7 @@ def test_resolver_player_attack_normal_miss_leaves_enemy_untouched():
 
     assert enemy.hp == 8
     assert "未命中" in result["log"][0]
-    assert "5" in result["log"][0] and "10" in result["log"][0]
+    assert "6" in result["log"][0] and "10" in result["log"][0]
     assert rng.calls == [(1, 20)]
 
 
@@ -248,14 +248,14 @@ def test_resolver_player_attack_never_drops_enemy_hp_below_zero():
 def test_resolver_player_attack_uses_unarmed_damage_dice():
     rng = ScriptedRng([12, 2])
     resolver = CombatResolver(rng)
-    player = PlayerCharacter("游侠甲", "游侠", 1)  # hit_bonus 4, damage 1d4 + strength 1
+    player = PlayerCharacter("游侠甲", "游侠", 1)  # hit_bonus 0, damage 1d4 + strength 0
     enemy = make_enemy()
 
     result = resolver.resolve("attack", player, enemy)
 
     assert player.damage_dice == "1d4"
-    assert enemy.hp == 5
-    assert "3" in result["log"][0]
+    assert enemy.hp == 6
+    assert "2" in result["log"][0]
     assert rng.calls == [(1, 20), (1, 4)]
 
 
@@ -285,8 +285,8 @@ def test_resolver_rejects_downed_enemy_as_target_without_rolling():
 def test_enemy_turn_uses_ai_target_and_damage_dice():
     rng = ScriptedRng([10, 3, 4])
     resolver = CombatResolver(rng)
-    healthy = make_warrior()  # HP 24
-    wounded = PlayerCharacter("游侠乙", "游侠", 2, hp=5)  # AC 14, HP 5
+    healthy = make_warrior()  # HP 28
+    wounded = PlayerCharacter("游侠乙", "游侠", 2, hp=5)  # AC 13, HP 5
     boss = make_enemy("Boss")  # attack +4, 2d6
 
     result = resolver.resolve("enemy_turn", boss, [healthy, wounded])
@@ -294,7 +294,7 @@ def test_enemy_turn_uses_ai_target_and_damage_dice():
     assert result["log"] and isinstance(result["log"][0], str)
     assert "游侠乙" in result["log"][0] and "7" in result["log"][0]
     assert wounded.hp == 0 and wounded.down is True
-    assert healthy.hp == 24 and healthy.down is False
+    assert healthy.hp == 28 and healthy.down is False
     assert rng.calls == [(1, 20), (1, 6), (1, 6)]
 
 
@@ -306,20 +306,20 @@ def test_enemy_turn_fumble_never_damages_player():
 
     result = resolver.resolve("enemy_turn", boss, [player])
 
-    assert player.hp == 24 and player.down is False
+    assert player.hp == 28 and player.down is False
     assert "失手" in result["log"][0]
     assert rng.calls == [(1, 20)]
 
 
 def test_enemy_turn_miss_does_not_roll_damage():
-    rng = ScriptedRng([10])  # 杂兵攻击 +1，总值 11 < 战士 AC 16
+    rng = ScriptedRng([9])  # 杂兵攻击 +1，总值 10 < 战士 AC 11
     resolver = CombatResolver(rng)
     player = make_warrior()
     enemy = make_enemy()
 
     result = resolver.resolve("enemy_turn", enemy, [player])
 
-    assert player.hp == 24
+    assert player.hp == 28
     assert "未命中" in result["log"][0]
     assert rng.calls == [(1, 20)]
 
@@ -347,7 +347,7 @@ def test_enemy_turn_skips_down_players_even_if_their_hp_is_lower():
 
     assert "游侠甲" in result["log"][0]
     assert downed.hp == 0
-    assert alive.hp == 16 and alive.down is False
+    assert alive.hp == 24 and alive.down is False
     assert rng.calls == [(1, 20)]
 
 
@@ -364,12 +364,12 @@ def test_enemy_turn_rejects_downed_enemy_without_rolling():
 def test_heal_rolls_d6_adds_strength_and_restores_hp():
     rng = ScriptedRng([5])
     player = make_warrior()
-    player.take_damage(10)  # 24 -> 14
+    player.take_damage(10)  # 28 -> 18
     resolver = CombatResolver(rng)
 
     result = resolver.resolve("heal", player, player)
 
-    assert player.hp == 22
+    assert player.hp == 26
     assert "实际恢复 8 点 HP" in result["log"][0]
     assert rng.calls == [(1, 6)]
 
@@ -377,12 +377,12 @@ def test_heal_rolls_d6_adds_strength_and_restores_hp():
 def test_heal_is_capped_at_max_hp_and_reports_actual_amount():
     rng = ScriptedRng([6])
     player = make_warrior()
-    player.take_damage(4)  # 24 -> 20; 1d6=6 + strength 3 = 9，实际只能恢复 4
+    player.take_damage(4)  # 28 -> 24; 1d6=6 + strength 3 = 9，实际只能恢复 4
     resolver = CombatResolver(rng)
 
     result = resolver.resolve("heal", player, player)
 
-    assert player.hp == player.max_hp == 24
+    assert player.hp == player.max_hp == 28
     assert "实际恢复 4 点 HP" in result["log"][0]
     assert rng.calls == [(1, 6)]
 
@@ -394,7 +394,7 @@ def test_heal_does_not_roll_when_target_is_full_hp():
 
     result = resolver.resolve("heal", player, player)
 
-    assert player.hp == 24
+    assert player.hp == 28
     assert "HP 已满" in result["log"][0]
     assert rng.calls == []
 
@@ -415,13 +415,13 @@ def test_heal_does_not_roll_for_downed_target():
 def test_heal_amount_is_clamped_to_zero_for_negative_strength():
     rng = ScriptedRng([2])
     player = make_warrior()
-    player.take_damage(1)  # 24 -> 23
+    player.take_damage(1)  # 28 -> 27
     player.strength = -5
     resolver = CombatResolver(rng)
 
     result = resolver.resolve("heal", player, player)
 
-    assert player.hp == 23
+    assert player.hp == 27
     assert "实际恢复 0 点 HP" in result["log"][0]
     assert rng.calls == [(1, 6)]
 
@@ -435,8 +435,8 @@ def test_revive_restores_half_max_hp_without_rolling():
 
     result = resolver.resolve("revive", medic, fighter)
 
-    assert fighter.hp == 12 and fighter.down is False
-    assert "复活" in result["log"][0] and "12" in result["log"][0]
+    assert fighter.hp == 14 and fighter.down is False
+    assert "复活" in result["log"][0] and "14" in result["log"][0]
     assert rng.calls == []
 
 
@@ -459,7 +459,7 @@ def test_revive_does_not_affect_a_standing_target():
 
     result = CombatResolver(rng).resolve("revive", player, player)
 
-    assert player.hp == 24 and player.down is False
+    assert player.hp == 28 and player.down is False
     assert "未倒地" in result["log"][0]
     assert rng.calls == []
 

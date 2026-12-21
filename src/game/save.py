@@ -150,6 +150,24 @@ class SaveManager:
         defeated = list(data.get("defeated_enemies", []))
         return data["chapter"], chars, consumed, defeated
 
+    # ---- 按名称检索 ----
+
+    def find_by_name(self, name: str) -> PlayerCharacter | None:
+        """跨所有 slot 按角色名检索，命中返回角色，未命中返回 None。
+
+        用于「读档入口」：同名加入时恢复对应角色；新名称则视为新玩家。
+        slot 按升序扫描，返回第一个命中项。
+        """
+        for slot in self.list_slots():
+            try:
+                data = self.load(slot)
+            except SaveCorruptedError:
+                continue
+            for char_data in data.get("characters", []):
+                if char_data.get("name") == name:
+                    return PlayerCharacter.from_dict(char_data)
+        return None
+
     # ---- 删除 ----
 
     def delete(self, slot: int) -> bool:

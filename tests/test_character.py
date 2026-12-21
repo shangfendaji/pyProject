@@ -1,6 +1,10 @@
-"""PlayerCharacter 单元测试。
+"""PlayerCharacter 单元测试（v1.4 六大属性派生模型）。
 
-覆盖 spec 验收标准 1-4 + 边界行为（倒地 / 徒手 / 异常）。
+覆盖 spec 验收标准：
+1. 六大属性派生 HP/移动/命中/伤害/AC 与公式一致
+2. 属性点校验（33 点合法；34 点或单属性 17 抛异常）
+3. to_dict/from_dict 往返保留六大属性与体力/魔力；旧存档兼容
+4. 武器接口、伤害/治疗/倒地/复活、体力/魔力消耗恢复
 """
 
 import pytest
@@ -10,53 +14,104 @@ from game import config
 
 
 # ---------------------------------------------------------------------------
-# 验收标准 1：职业模板加载
+# 验收标准 1：六大属性派生
 # ---------------------------------------------------------------------------
 
 
-class TestCreationFromRoleTemplate:
-    """按职业名创建，自动套用 config.ROLES 模板数值。"""
+class TestDerivedStats:
+    """默认属性派生值与 DnD 公式一致（HP=10+体质+加值，命中=力量调整值等）。"""
 
     def test_warrior_defaults(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        assert p.hp == 24
-        assert p.max_hp == 24
-        assert p.attack == 2
+        # 默认属性：力量16 敏捷12 体质12 智力5 感知8 魅力10
+        assert p.attributes == {
+            "力量": 16, "敏捷": 12, "体质": 12,
+            "智力": 5, "感知": 8, "魅力": 10,
+        }
+        assert p.max_hp == 10 + 12 + 6 == 28
+        assert p.hp == 28
+        assert p.move == 3            # 敏捷 12 → 3 格
+        assert p.attack == 3          # 力量调整值 (16-10)//2
         assert p.strength == 3
-        assert p.ac == 16
-        assert p.move == 3
+        assert p.ac == 10 + 1 == 11   # 敏捷调整值 (12-10)//2
+        assert p.max_stamina == 5 + (16 + 12) // 2 + 3 == 22
+        assert p.stamina == 22
+        assert p.max_mana == 5 + 8 + 0 == 13
+        assert p.mana == 13
         assert p.name == "丁铭"
         assert p.role == "战士"
         assert p.seat == 1
         assert p.weapon is None
-        assert p.weapon_name is None
-        assert p.hp == p.max_hp  # 默认满血
         assert p.down is False
 
     def test_ranger_defaults(self):
         p = PlayerCharacter("刘雨杰", "游侠", 2)
-        assert p.hp == 16
-        assert p.max_hp == 16
-        assert p.attack == 4
-        assert p.strength == 1
-        assert p.ac == 14
-        assert p.move == 4
+        # 力量10 敏捷16 体质10 智力8 感知12 魅力7
+        assert p.max_hp == 10 + 10 + 4 == 24
+        assert p.move == 4            # 敏捷 16 → 4 格
+        assert p.attack == 0
+        assert p.strength == 0
+        assert p.ac == 10 + 3 == 13
+        assert p.max_stamina == 5 + 10 + 2 == 17
+        assert p.max_mana == 8 + 12 + 0 == 20
 
     def test_mage_defaults(self):
         p = PlayerCharacter("谢诗祺", "法师", 3)
-        assert p.hp == 14
-        assert p.max_hp == 14
-        assert p.attack == 3
+        # 力量10 敏捷12 体质8 智力16 感知12 魅力5
+        assert p.max_hp == 10 + 8 - 4 == 14
+        assert p.move == 3
+        assert p.attack == 0
         assert p.strength == 0
-        assert p.ac == 12
+        assert p.ac == 11
+        assert p.max_stamina == 5 + 9 - 2 == 12
+        assert p.max_mana == 16 + 12 + 6 == 34
 
     def test_healer_defaults(self):
         p = PlayerCharacter("罗铭熙", "医师", 4)
-        assert p.hp == 16
-        assert p.max_hp == 16
-        assert p.attack == 2
-        assert p.strength == 1
-        assert p.ac == 13
+        # 力量8 敏捷12 体质12 智力10 感知16 魅力5
+        assert p.max_hp == 10 + 12 + 0 == 22
+        assert p.move == 3
+        assert p.attack == -1         # 力量调整值 (8-10)//2 = -1
+        assert p.strength == -1
+        assert p.ac == 11
+        assert p.max_stamina == 5 + 10 + 0 == 15
+        assert p.max_mana == 10 + 16 + 3 == 29
+
+    def test_custom_attributes_derivation(self):
+        """spec 验收 1 风格：显式属性创建，派生值与公式一致。"""
+        attrs = {
+            "力量": 16, "敏捷": 12, "体质": 12,
+            "智力": 5, "感知": 8, "魅力": 10,
+        }
+        p = PlayerCharacter("自定义", "战士", 1, attributes=attrs)
+        assert p.max_hp == 28
+        assert p.move == 3
+        assert p.ac == 11
+        assert p.attack == p.strength == 3
+
+    def test_move_thresholds(self):
+        """移动档位：敏捷 ≤10→2，11–13→3，14–16→4。"""
+        base = {"力量": 10, "敏捷": 10, "体质": 10,
+                "智力": 10, "感知": 10, "魅力": 10}
+        # 总额外 33 点：用敏捷调档，其余属性平衡
+        cases = [(10, 2), (11, 3), (13, 3), (14, 4), (16, 4)]
+        for dex, expected in cases:
+            attrs = dict(base, 敏捷=dex)
+            # 剩余点数堆到力量（不超 16 即可）
+            remaining = 33 - sum(v - 5 for v in attrs.values())
+            attrs["力量"] += remaining
+            p = PlayerCharacter("测", "战士", 1, attributes=attrs)
+            assert p.move == expected, f"敏捷 {dex} 应得 {expected} 格"
+
+    def test_ability_mod(self):
+        p = PlayerCharacter("丁铭", "战士", 1)
+        assert p.ability_mod("力量") == 3    # (16-10)//2
+        assert p.ability_mod("敏捷") == 1    # (12-10)//2
+        assert p.ability_mod("体质") == 1
+        assert p.ability_mod("智力") == -3   # (5-10)//2 = -3（向下取整）
+        assert p.ability_mod("感知") == -1   # (8-10)//2 = -1
+        with pytest.raises(ValueError, match="未知属性"):
+            p.ability_mod("幸运")
 
     def test_unknown_role_raises(self):
         with pytest.raises(ValueError, match="未知职业"):
@@ -65,70 +120,123 @@ class TestCreationFromRoleTemplate:
     def test_custom_hp_overrides_template(self):
         p = PlayerCharacter("丁铭", "战士", 1, hp=10)
         assert p.hp == 10
-        assert p.max_hp == 24  # max_hp 仍来自模板
+        assert p.max_hp == 28
 
     def test_x_y_defaults(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        assert p.x == 0
-        assert p.y == 0
+        assert p.x == 0 and p.y == 0
         p2 = PlayerCharacter("丁铭", "战士", 1, x=3, y=5)
-        assert p2.x == 3
-        assert p2.y == 5
+        assert p2.x == 3 and p2.y == 5
 
 
 # ---------------------------------------------------------------------------
-# 验收标准 2：武器接口（hit_bonus / damage_dice / weapon_range）
+# 验收标准 2：属性点分配校验
+# ---------------------------------------------------------------------------
+
+
+class TestAttributeValidation:
+    """每属性基础 5 + 33 点自由分配，单属性 ≤16。"""
+
+    def _valid(self):
+        return {"力量": 16, "敏捷": 12, "体质": 12,
+                "智力": 5, "感知": 8, "魅力": 10}  # 恰 33 点
+
+    def test_valid_33_points_accepted(self):
+        PlayerCharacter.validate_attributes(self._valid())  # 不抛异常
+
+    def test_34_points_rejected(self):
+        attrs = self._valid()
+        attrs["魅力"] += 1  # 34 点
+        with pytest.raises(ValueError, match="33"):
+            PlayerCharacter.validate_attributes(attrs)
+
+    def test_32_points_rejected(self):
+        attrs = self._valid()
+        attrs["魅力"] -= 1  # 32 点
+        with pytest.raises(ValueError, match="33"):
+            PlayerCharacter.validate_attributes(attrs)
+
+    def test_single_attribute_17_rejected(self):
+        attrs = self._valid()
+        attrs["力量"] = 17
+        attrs["智力"] = 4  # 试图平衡点数，但低于基础 5 也会报错；先触发 17 上限
+        with pytest.raises(ValueError):
+            PlayerCharacter.validate_attributes(attrs)
+
+    def test_attribute_below_base_rejected(self):
+        attrs = self._valid()
+        attrs["智力"] = 4
+        attrs["魅力"] = 11  # 平衡总点数
+        with pytest.raises(ValueError, match="基础值"):
+            PlayerCharacter.validate_attributes(attrs)
+
+    def test_missing_attribute_rejected(self):
+        attrs = self._valid()
+        del attrs["魅力"]
+        with pytest.raises(ValueError, match="齐全"):
+            PlayerCharacter.validate_attributes(attrs)
+
+    def test_non_integer_rejected(self):
+        attrs = self._valid()
+        attrs["力量"] = 16.0
+        with pytest.raises(ValueError, match="整数"):
+            PlayerCharacter.validate_attributes(attrs)
+
+    def test_constructor_enforces_validation(self):
+        attrs = self._valid()
+        attrs["魅力"] += 1
+        with pytest.raises(ValueError):
+            PlayerCharacter("X", "战士", 1, attributes=attrs)
+
+
+# ---------------------------------------------------------------------------
+# 武器接口
 # ---------------------------------------------------------------------------
 
 
 class TestWeaponInterface:
-    """装备武器后返回命中修正、伤害骰、射程。"""
+    """hit_bonus = 力量调整值 + 武器命中加成（v1.4 武器加成保留叠加）。"""
 
     def test_sword_hit_bonus(self):
         p = PlayerCharacter("丁铭", "战士", 1, weapon="长剑")
-        assert p.hit_bonus == 2 + 1  # attack(2) + sword hit_bonus(1)
+        assert p.hit_bonus == 3 + 1  # 力量调整值 3 + 长剑 1
 
-    def test_sword_damage_dice(self):
+    def test_sword_damage_dice_and_range(self):
         p = PlayerCharacter("丁铭", "战士", 1, weapon="长剑")
         assert p.damage_dice == "1d6"
-
-    def test_sword_range(self):
-        p = PlayerCharacter("丁铭", "战士", 1, weapon="长剑")
         assert p.weapon_range == 1
 
     def test_longbow_ranger(self):
         p = PlayerCharacter("刘雨杰", "游侠", 2, weapon="长弓")
-        assert p.hit_bonus == 4 + 2
+        assert p.hit_bonus == 0 + 2
         assert p.damage_dice == "1d6"
         assert p.weapon_range == 4
 
     def test_staff_mage(self):
         p = PlayerCharacter("谢诗祺", "法师", 3, weapon="法杖")
-        assert p.hit_bonus == 3 + 1
+        assert p.hit_bonus == 0 + 1
         assert p.damage_dice == "2d6"
         assert p.weapon_range == 3
 
     def test_unarmed_defaults(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        assert p.hit_bonus == 2         # 只有职业 attack
-        assert p.damage_dice == "1d4"   # 徒手默认
-        assert p.weapon_range == 1      # 徒手默认
+        assert p.hit_bonus == 3
+        assert p.damage_dice == "1d4"
+        assert p.weapon_range == 1
         assert p.weapon is None
 
     def test_equip_changes_stats(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        assert p.hit_bonus == 2
-        p.equip("长剑")
         assert p.hit_bonus == 3
+        p.equip("长剑")
+        assert p.hit_bonus == 4
         assert p.weapon_name == "长剑"
-        assert p.weapon is not None
 
     def test_unequip_restores_unarmed(self):
         p = PlayerCharacter("丁铭", "战士", 1, weapon="长剑")
         p.unequip()
         assert p.weapon is None
-        assert p.weapon_name is None
-        assert p.hit_bonus == 2
+        assert p.hit_bonus == 3
         assert p.damage_dice == "1d4"
         assert p.weapon_range == 1
 
@@ -139,138 +247,114 @@ class TestWeaponInterface:
 
 
 # ---------------------------------------------------------------------------
-# 验收标准 3：伤害 · 治疗 · 倒地 · 复活
+# 伤害 · 治疗 · 倒地 · 复活
 # ---------------------------------------------------------------------------
 
 
 class TestDamageHealDownRevive:
-    """受伤扣血、治疗、倒地判定（HP ≤ 0）、复活。"""
-
     def test_take_damage_reduces_hp(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        actual = p.take_damage(3)
-        assert actual == 3
-        assert p.hp == 21
+        assert p.take_damage(3) == 3
+        assert p.hp == 25
         assert p.down is False
 
     def test_take_damage_kills(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        p.take_damage(24)
+        p.take_damage(28)
         assert p.hp == 0
         assert p.is_down() is True
-        assert p.down is True
 
     def test_take_damage_overkill_capped(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        actual = p.take_damage(100)
-        assert actual == 24   # 实际只扣了 24
+        assert p.take_damage(100) == 28
         assert p.hp == 0
-        assert p.is_down() is True
 
     def test_take_damage_negative_ignored(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        actual = p.take_damage(-5)
-        assert actual == 0
-        assert p.hp == 24
+        assert p.take_damage(-5) == 0
+        assert p.hp == 28
 
     def test_take_damage_when_down_noop(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        p.take_damage(24)  # 倒地
-        hp_before = p.hp
-        actual = p.take_damage(10)
-        assert actual == 0
-        assert p.hp == hp_before  # 仍为 0
+        p.take_damage(28)
+        assert p.take_damage(10) == 0
+        assert p.hp == 0
 
     def test_heal_restores(self):
         p = PlayerCharacter("丁铭", "战士", 1)
         p.take_damage(5)
-        actual = p.heal(3)
-        assert actual == 3
-        assert p.hp == 22
+        assert p.heal(3) == 3
+        assert p.hp == 26
 
     def test_heal_capped_by_max_hp(self):
         p = PlayerCharacter("丁铭", "战士", 1)
         p.take_damage(2)
-        actual = p.heal(100)
-        assert actual == 2    # 最多恢复 2
-        assert p.hp == 24
+        assert p.heal(100) == 2
+        assert p.hp == 28
 
     def test_heal_when_down_noop(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        p.take_damage(24)
-        actual = p.heal(10)
-        assert actual == 0
-        assert p.hp == 0
+        p.take_damage(28)
+        assert p.heal(10) == 0
         assert p.is_down() is True
 
     def test_heal_negative_ignored(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        actual = p.heal(-3)
-        assert actual == 0
-        assert p.hp == 24
+        assert p.heal(-3) == 0
+        assert p.hp == 28
 
     def test_revive_restores_half_max_hp(self):
-        """复活恢复 50% 最大 HP（向上取整），覆盖偶数 / 奇数 max_hp。"""
-        # 偶数 max_hp=14，整除
+        # 偶数 max_hp=14 → 7
         p = PlayerCharacter("谢诗祺", "法师", 3)
         p.take_damage(14)
-        assert p.is_down() is True
         assert p.revive() == 7
         assert p.hp == 7
         assert p.is_down() is False
 
-        # 真实构造奇数 max_hp=23，向上取整 (23+1)//2 = 12
-        p2 = PlayerCharacter.from_dict({
-            "name": "测试", "role": "战士", "seat": 1,
-            "hp": 0, "max_hp": 23, "move": 3, "attack": 2,
-            "strength": 3, "ac": 16, "weapon_name": None,
-            "x": 0, "y": 0, "down": True,
-        })
+        # 奇数 max_hp=23 → 12（直接构造特定状态）
+        p2 = PlayerCharacter("测试", "战士", 1)
+        p2.max_hp = 23
+        p2.hp = 0
+        p2.down = True
         assert p2.revive() == 12
         assert p2.hp == 12
-        assert p2.is_down() is False
 
     def test_revive_when_alive_noop(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        actual = p.revive()
-        assert actual == 0
-        assert p.hp == 24
-        assert p.is_down() is False
+        assert p.revive() == 0
+        assert p.hp == 28
 
     def test_is_down_alias(self):
         p = PlayerCharacter("丁铭", "战士", 1)
         assert p.is_down() is False
-        p.take_damage(24)
+        p.take_damage(28)
         assert p.is_down() is True
 
 
 # ---------------------------------------------------------------------------
-# 验收标准 4：序列化往返
+# 验收标准 3：序列化往返 + 旧存档兼容
 # ---------------------------------------------------------------------------
 
 
 class TestSerializationRoundtrip:
-    """to_dict / from_dict 完整往返还原。"""
-
     def test_full_roundtrip(self):
         p = PlayerCharacter("丁铭", "战士", 1, weapon="长剑", x=2, y=4)
         p.take_damage(5)
+        p.stamina -= 3
+        p.mana -= 2
         data = p.to_dict()
         p2 = PlayerCharacter.from_dict(data)
         assert p2.name == "丁铭"
-        assert p2.role == "战士"
-        assert p2.seat == 1
-        assert p2.hp == 19
-        assert p2.max_hp == 24
+        assert p2.attributes == p.attributes  # 六大属性保留
+        assert p2.hp == 23
+        assert p2.max_hp == 28
+        assert p2.stamina == 19
+        assert p2.max_stamina == 22
+        assert p2.mana == 11
+        assert p2.max_mana == 13
         assert p2.weapon_name == "长剑"
-        assert p2.weapon is not None
-        assert p2.weapon["hit_bonus"] == 1
         assert p2.hit_bonus == p.hit_bonus
-        assert p2.damage_dice == p.damage_dice
-        assert p2.weapon_range == p.weapon_range
-        assert p2.x == 2
-        assert p2.y == 4
-        assert p2.is_down() == p.is_down()
+        assert p2.x == 2 and p2.y == 4
         assert p2.move == p.move
         assert p2.strength == p.strength
         assert p2.ac == p.ac
@@ -278,60 +362,77 @@ class TestSerializationRoundtrip:
 
     def test_roundtrip_down_character(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        p.take_damage(24)
-        data = p.to_dict()
-        p2 = PlayerCharacter.from_dict(data)
+        p.take_damage(28)
+        p2 = PlayerCharacter.from_dict(p.to_dict())
         assert p2.hp == 0
         assert p2.is_down() is True
-        assert p2.down is True
 
     def test_roundtrip_no_weapon(self):
         p = PlayerCharacter("刘雨杰", "游侠", 2)
-        data = p.to_dict()
-        p2 = PlayerCharacter.from_dict(data)
+        p2 = PlayerCharacter.from_dict(p.to_dict())
         assert p2.weapon is None
-        assert p2.weapon_name is None
-        assert p2.hit_bonus == 4  # 只有 attack，无武器加成
+        assert p2.hit_bonus == 0
 
     def test_from_dict_backward_compat_missing_x_y(self):
         old = {
-            "name": "丁铭",
-            "role": "战士",
-            "seat": 1,
-            "hp": 20,
-            "max_hp": 24,
-            "move": 3,
-            "attack": 2,
-            "strength": 3,
-            "ac": 16,
-            "weapon_name": None,
-            "down": False,
-            # 故意没有 x / y 字段
+            "name": "丁铭", "role": "战士", "seat": 1,
+            "hp": 20, "max_hp": 24, "move": 3, "attack": 2,
+            "strength": 3, "ac": 16, "weapon_name": None, "down": False,
         }
         p = PlayerCharacter.from_dict(old)
-        assert p.x == 0
-        assert p.y == 0
+        assert p.x == 0 and p.y == 0
         assert p.hp == 20
 
     def test_from_dict_backward_compat_missing_down(self):
         old = {
-            "name": "丁铭",
-            "role": "战士",
-            "seat": 1,
-            "hp": 0,
-            "max_hp": 24,
-            "move": 3,
-            "attack": 2,
-            "strength": 3,
-            "ac": 16,
-            "weapon_name": "长剑",
-            "x": 0,
-            "y": 0,
-            # 故意没有 down 字段
+            "name": "丁铭", "role": "战士", "seat": 1,
+            "hp": 0, "max_hp": 24, "move": 3, "attack": 2,
+            "strength": 3, "ac": 16, "weapon_name": "长剑",
+            "x": 0, "y": 0,
         }
         p = PlayerCharacter.from_dict(old)
-        assert p.is_down() is True  # hp=0 推断 down=True
-        assert p.down is True
+        assert p.is_down() is True
+
+    def test_legacy_save_derived_values_recomputed(self):
+        """旧存档缺 attributes 时用默认属性重算派生值（attributes 唯一事实源）。
+
+        旧派生字段（max_hp=24/attack=2/ac=16）被丢弃并迁移到新公式，
+        保证 ability_mod 与 attack 不会互相矛盾。
+        """
+        old = {
+            "name": "丁铭", "role": "战士", "seat": 1,
+            "hp": 20, "max_hp": 24, "move": 3, "attack": 2,
+            "strength": 3, "ac": 16, "weapon_name": None, "down": False,
+        }
+        p = PlayerCharacter.from_dict(old)
+        assert p.attributes["力量"] == 16  # 属性用职业默认
+        assert p.max_hp == 28              # 重算，不再沿用 24
+        assert p.ac == 11                  # 重算，不再沿用 16
+        assert p.attack == 3               # 重算，与 ability_mod("力量") 一致
+        assert p.attack == p.ability_mod("力量")
+        assert p.strength == p.ability_mod("力量")
+        assert p.hp == 20                  # hp 旧值保留（未超新上限）
+
+    def test_from_dict_hp_clamped_to_max_hp(self):
+        """存档 hp 异常超过 max_hp 时截断到上限。"""
+        data = {
+            "name": "丁铭", "role": "战士", "seat": 1,
+            "hp": 999, "max_hp": 24, "move": 3, "attack": 2,
+            "strength": 3, "ac": 16, "weapon_name": None, "down": False,
+        }
+        p = PlayerCharacter.from_dict(data)
+        assert p.hp == p.max_hp == 28
+
+    def test_legacy_save_stamina_mana_default_to_max(self):
+        """旧存档缺体力/魔力字段时默认为上限。"""
+        old = {
+            "name": "丁铭", "role": "战士", "seat": 1,
+            "hp": 20, "max_hp": 24, "move": 3, "attack": 2,
+            "strength": 3, "ac": 16, "weapon_name": None, "down": False,
+        }
+        p = PlayerCharacter.from_dict(old)
+        assert p.stamina == p.max_stamina == 22
+        assert p.mana == p.max_mana == 13
 
     def test_from_dict_with_weapon_restores_weapon_dict(self):
         data = {
@@ -342,13 +443,12 @@ class TestSerializationRoundtrip:
         }
         p = PlayerCharacter.from_dict(data)
         assert p.weapon is config.WEAPONS["长弓"]
-        assert p.weapon_name == "长弓"
-        assert p.hit_bonus == 2 + 2  # attack + longbow hit_bonus
+        assert p.hit_bonus == 3 + 2  # 重算 attack=3 + 长弓 2
         assert p.weapon_range == 4
 
 
 # ---------------------------------------------------------------------------
-# repr 辅助
+# repr
 # ---------------------------------------------------------------------------
 
 
@@ -356,11 +456,10 @@ class TestRepr:
     def test_alive_repr(self):
         p = PlayerCharacter("丁铭", "战士", 1)
         assert "丁铭" in repr(p)
-        assert "战士" in repr(p)
         assert "seat=1" in repr(p)
-        assert "HP 24/24" in repr(p)
+        assert "HP 28/28" in repr(p)
 
     def test_down_repr(self):
         p = PlayerCharacter("丁铭", "战士", 1)
-        p.take_damage(24)
+        p.take_damage(28)
         assert "倒地" in repr(p)
