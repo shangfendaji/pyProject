@@ -338,11 +338,7 @@ class LocalController:
     def _handle_ui_intent(self, intent):
         """纯界面动作（如展开/收起信息卡）：只改本地状态，不进状态机。"""
         if intent.get("action") == "toggle_card":
-            seat = intent.get("seat")
-            if seat in self.expanded_cards:
-                self.expanded_cards.discard(seat)
-            else:
-                self.expanded_cards.add(seat)
+            _toggle_expanded_card(self.expanded_cards, intent.get("seat"))
 
     def poll(self):
         """单机没有外部事件源。"""
@@ -390,12 +386,8 @@ class RemoteController:
         if intent.get("type") == "ui":
             # 纯界面动作（如展开信息卡）只在本地生效，不发给 Host。
             if intent.get("action") == "toggle_card":
-                seat = intent.get("seat")
                 with self._lock:
-                    if seat in self.expanded_cards:
-                        self.expanded_cards.discard(seat)
-                    else:
-                        self.expanded_cards.add(seat)
+                    _toggle_expanded_card(self.expanded_cards, intent.get("seat"))
             return
         try:
             # 大厅的 ready / start 是顶层消息（走 send_ready / send_start），
@@ -462,6 +454,14 @@ class RemoteController:
     def close(self):
         if self.client is not None:
             self.client.close()
+
+
+def _toggle_expanded_card(expanded_cards, seat):
+    """展开/收起右侧信息卡（纯本地状态；两个控制器共用）。"""
+    if seat in expanded_cards:
+        expanded_cards.discard(seat)
+    else:
+        expanded_cards.add(seat)
 
 
 def _load_pygame():
