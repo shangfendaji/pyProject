@@ -255,7 +255,7 @@ def render(canvas, menu):
 
     x, y, w, h = confirm_rect()
     canvas.rect(x, y, w, h, theme.accent, None)
-    canvas.text(x + 52, y + 12, "开始", (255, 255, 255), size=18)
+    canvas.text(x + 52, y + 12, "开始", theme.on_accent, size=18)
     x, y, w, h = back_rect()
     canvas.rect(x, y, w, h, theme.button, theme.text)
     canvas.text(x + 52, y + 12, "返回", theme.text, size=18)

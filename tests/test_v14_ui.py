@@ -191,6 +191,42 @@ def test_expanded_card_layout_is_taller_than_collapsed():
     assert expanded.player_cards[1][1] > collapsed.player_cards[1][1]
 
 
+def test_avatar_is_56_and_collapsed_card_is_60_to_70_high():
+    chapter_map = load_map("chapter1")
+    assert 60 <= render.PLAYER_CARD_HEIGHT <= 70
+    canvas = RecordingCanvas()
+
+    layout = render.render(canvas, make_view(players=[make_player(1)]), chapter_map)
+
+    assert layout.player_cards[0][3] == render.PLAYER_CARD_HEIGHT
+    # 头像贴图 56×56（记录画布记下 image 调用）。
+    assert any(size == 56 for _x, _y, _path, size, _w, _h in canvas.images)
+
+
+def test_ready_tag_comes_from_lobby_snapshot():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        players=[make_player(1, "玩家1"), make_player(2, "玩家2")],
+        lobby={
+            "capacity": 2,
+            "seats": [
+                {"seat": 1, "occupied": True, "ready": True},
+                {"seat": 2, "occupied": True, "ready": False},
+            ],
+        },
+    )
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map)
+
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "已准备" in texts
+    # 对局快照本身不带 ready 时也不会误标已准备。
+    plain = RecordingCanvas()
+    render.render(plain, make_view(players=[make_player(1)]), chapter_map)
+    assert "已准备" not in " ".join(text for text, *_ in plain.texts)
+
+
 # ---- 等待房间 ----
 
 
@@ -269,6 +305,17 @@ def restore_theme():
     theme_module.use_theme("default")
 
 
+def _theme_colors(theme):
+    """主题里定义过的所有颜色（含 tile_colors 的 value）。"""
+    colors = set()
+    for value in vars(theme).values():
+        if isinstance(value, tuple) and len(value) == 3:
+            colors.add(value)
+        elif isinstance(value, dict):
+            colors.update(value.values())
+    return colors
+
+
 def test_switching_theme_changes_rendered_colors():
     chapter_map = load_map("chapter1")
     view = make_view(players=[make_player(1)])
@@ -281,14 +328,25 @@ def test_switching_theme_changes_rendered_colors():
     dark_canvas = RecordingCanvas()
     render.render(dark_canvas, view, chapter_map)
 
-    light_fills = {r[4] for r in light_canvas.rects}
-    dark_fills = {r[4] for r in dark_canvas.rects}
-    assert theme_module.DEFAULT_THEME.background != theme_module.DARK_THEME.background
     assert light_canvas.cleared == [theme_module.DEFAULT_THEME.background]
     assert dark_canvas.cleared == [theme_module.DARK_THEME.background]
-    assert light_fills != dark_fills
+    assert {r[4] for r in light_canvas.rects} != {r[4] for r in dark_canvas.rects}
     assert theme_module.DARK_THEME.text in dark_canvas.text_colors
     assert theme_module.DEFAULT_THEME.text in light_canvas.text_colors
+
+
+def test_all_rendered_colors_come_from_active_theme():
+    chapter_map = load_map("chapter1")
+    view = make_view(players=[make_player(1)])
+
+    theme_module.use_theme("dark")
+    canvas = RecordingCanvas()
+    render.render(canvas, view, chapter_map)
+
+    palette = _theme_colors(theme_module.DARK_THEME)
+    assert set(canvas.text_colors) <= palette
+    assert {r[4] for r in canvas.rects if r[4] is not None} <= palette
+    assert {r[5] for r in canvas.rects if r[5] is not None} <= palette
 
 
 def test_use_theme_rejects_unknown_name():

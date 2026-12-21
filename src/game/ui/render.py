@@ -102,7 +102,7 @@ ENEMY_SLOTS = 4
 PLAYER_SLOTS = 4
 ENEMY_ROW_HEIGHT = 26
 PLAYER_ROW_HEIGHT = 24
-PLAYER_CARD_HEIGHT = 76          # v1.4 右侧信息卡：默认收起
+PLAYER_CARD_HEIGHT = 70          # v1.4 右侧信息卡：默认收起（spec 约 60–70px）
 PLAYER_CARD_EXPANDED_HEIGHT = 150  # 展开六大属性后
 PLAYER_CARD_GAP = 6
 LOG_LINES = 6
@@ -242,16 +242,6 @@ def enemy_row_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
     )
 
 
-def player_row_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
-    """队伍面板第 index 行的矩形，渲染与输入共用。"""
-    return (
-        layout.panel_x,
-        layout.player_rows_y + index * layout.player_row_height,
-        layout.panel_width,
-        layout.player_row_height,
-    )
-
-
 def _tile_rect(x: int, y: int, layout: Layout):
     return (
         layout.map_x + x * layout.tile_size,
@@ -373,7 +363,7 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
             else:
                 # fallback：蓝方块
                 canvas.rect(px + 6, py + 6, pw - 12, ph - 12, theme.player, None)
-                canvas.text(px + 9, py + 6, player.get("name", "?"), (255, 255, 255), size=12)
+                canvas.text(px + 9, py + 6, player.get("name", "?"), theme.on_accent, size=12)
         enemies = enemies_by_pos.get((x, y), [])
         for index, enemy in enumerate(enemies):
             offset = index * 4
@@ -389,7 +379,7 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 rx + 7 + offset,
                 ry + 6 + offset,
                 enemy.get("name", "?"),
-                (255, 255, 255),
+                theme.on_accent,
                 size=12,
             )
         if (x, y) in exits:
@@ -399,7 +389,7 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
             canvas.text(
                 badge_x + 5, badge_y + 2,
                 MARKER_SYMBOLS[board_module.MARKER_EXIT],
-                (255, 255, 255), size=14,
+                theme.on_accent, size=14,
             )
 
 
@@ -467,14 +457,20 @@ def player_card_stats(player):
     }
 
 
-def player_status_tags(player, *, current_seat=None, your_seat=None):
-    """角色状态标签：我的角色 / 当前回合 / 已准备 / 倒地 / 已撤离。"""
+def player_status_tags(player, *, current_seat=None, your_seat=None,
+                       ready_seats=None):
+    """角色状态标签：我的角色 / 当前回合 / 已准备 / 倒地 / 已撤离。
+
+    ``ready_seats`` 是等待房间快照里已准备的 seat 集合（对局快照本身不带
+    ``ready``）；给了才会显示「已准备」。
+    """
     tags = []
-    if your_seat is not None and player.get("seat") == your_seat:
+    seat = player.get("seat")
+    if your_seat is not None and seat == your_seat:
         tags.append("我的角色")
-    if current_seat is not None and player.get("seat") == current_seat:
+    if current_seat is not None and seat == current_seat:
         tags.append("当前回合")
-    if player.get("ready"):
+    if player.get("ready") or (ready_seats and seat in ready_seats):
         tags.append("已准备")
     if player.get("evacuated"):
         tags.append("已撤离")
@@ -517,13 +513,29 @@ def _draw_avatar(canvas, x, y, size, role):
         x + size // 2 - 8,
         y + size // 2 - 10,
         (role or "?")[:1],
-        (255, 255, 255),
+        theme.on_accent,
         size=20,
     )
 
 
+def lobby_ready_seats(lobby):
+    """等待房间快照里「已准备」的 seat 集合。"""
+    if not lobby:
+        return set()
+    return {
+        seat.get("seat")
+        for seat in lobby.get("seats", [])
+        if seat.get("occupied") and seat.get("ready")
+    }
+
+
+def view_ready_seats(view):
+    """快照里能读到的「已准备」seat 集合（欢迎快照带 ``lobby`` 时才有）。"""
+    return lobby_ready_seats(view.get("lobby"))
+
+
 def _draw_player_card(canvas, player, index, layout, *, expanded=False,
-                      current_seat=None, your_seat=None):
+                      current_seat=None, your_seat=None, ready_seats=None):
     theme = active_theme()
     x, y, w, h = player_card_rect(index, layout)
     seat = player.get("seat")
@@ -533,25 +545,26 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
     outline = theme.card_outline if current else theme.tile_outline
     canvas.rect(x, y, w, h, fill, outline)
 
-    _draw_avatar(canvas, x + 8, y + 8, 52, player.get("role"))
+    _draw_avatar(canvas, x + 8, y + 7, 56, player.get("role"))
 
     name = player.get("name", "")
     prefix = "★ " if mine else ""
     canvas.text(
-        x + 68, y + 5,
+        x + 70, y + 4,
         f"{prefix}{name}（seat {seat}）",
         theme.text,
         size=15,
     )
     badge = f"{player.get('role') or '职业未知'} · Lv{player.get('level', 1)}"
-    canvas.text(x + 68, y + 26, badge, theme.muted, size=11)
+    canvas.text(x + 70, y + 23, badge, theme.muted, size=11)
 
     tags = player_status_tags(
-        player, current_seat=current_seat, your_seat=your_seat
+        player, current_seat=current_seat, your_seat=your_seat,
+        ready_seats=ready_seats,
     )
     if tags:
         canvas.text(
-            x + 128, y + 26,
+            x + 130, y + 23,
             "·".join(tags),
             theme.accent,
             size=11,
@@ -559,13 +572,13 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
 
     stats = player_card_stats(player)
     canvas.text(
-        x + 68, y + 43,
+        x + 70, y + 40,
         f"HP {stats['hp']}  AC {stats['ac']}  移动 {stats['move']}",
         theme.text,
         size=11,
     )
     canvas.text(
-        x + 68, y + 58,
+        x + 70, y + 54,
         f"命中 {stats['hit']}  伤害 {stats['damage']}"
         f"  体力 {stats['stamina']}  魔力 {stats['mana']}",
         theme.text,
@@ -580,7 +593,7 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
         for position, attribute in enumerate(ATTRIBUTE_ORDER[:6]):
             col, row = position % 3, position // 3
             cx = inner_x + col * (cell_w + cell_gap)
-            cy = y + 80 + row * 26
+            cy = y + 76 + row * 26
             canvas.rect(cx, cy, cell_w, 22, theme.card_bg, theme.tile_outline)
             canvas.text(
                 cx + 8, cy + 4,
@@ -605,7 +618,7 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None, expanded=None, cur
     for enemy in view.get("enemies", []):
         index = enemy.get("index", 0)
         row_x, row_y, row_w, row_h = enemy_row_rect(index, layout)
-        fill = (250, 235, 225) if not enemy.get("down") else (235, 235, 235)
+        fill = theme.enemy_row_down if enemy.get("down") else theme.enemy_row
         canvas.rect(row_x, row_y, row_w, row_h, fill, theme.tile_outline)
         if enemy.get("down"):
             state = "倒地"
@@ -636,6 +649,7 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None, expanded=None, cur
             expanded=player.get("seat") in expanded,
             current_seat=current_seat,
             your_seat=your_seat,
+            ready_seats=view_ready_seats(view),
         )
 
     bx, by, bw, bh = layout.end_turn_rect
@@ -860,12 +874,12 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
 
     if host:
         canvas.rect(x + 8, y + 8, 64, 22, theme.card_outline, None)
-        canvas.text(x + 16, y + 11, "创建者", (12, 15, 16), size=12)
+        canvas.text(x + 16, y + 11, "创建者", theme.host_badge_text, size=12)
 
     name = (player or {}).get("name") or f"seat {number}"
     if ready:
-        name_color = (255, 255, 255)
-        state_color = (230, 236, 230)
+        name_color = theme.card_text_on_bg
+        state_color = theme.card_text_muted_on_bg
     else:
         name_color = theme.text
         state_color = theme.muted
@@ -922,7 +936,7 @@ def render_lobby(canvas, lobby, *, players=None, your_seat=None, notice=None,
         )
         canvas.text(
             start_rect[0] + 52, start_rect[1] + 10,
-            "开始游戏", (255, 255, 255), size=16,
+            "开始游戏", theme.on_accent, size=16,
         )
     if notice:
         canvas.text(

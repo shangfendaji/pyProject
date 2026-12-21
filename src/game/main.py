@@ -566,6 +566,7 @@ def _room_code(controller):
     """等待房间展示 / 复制的房间码（Host 的 ip:port）。
 
     Host 自己是通过 127.0.0.1 连进本机服务器的，展示给其他人时应给出局域网 IP。
+    局域网 IP 只在第一次算（缓存），避免每帧都去查一次网卡。
     """
     client = getattr(controller, "client", None)
     host = getattr(client, "host", None)
@@ -573,8 +574,11 @@ def _room_code(controller):
     if not host or not port:
         return "—"
     if host in (LOCAL_HOST, "localhost"):
-        host = _lan_ip() or host
+        host = _lan_ip_cached() or host
     return f"{host}:{port}"
+
+
+_lan_ip_cache = {}
 
 
 def _lan_ip():
@@ -590,6 +594,13 @@ def _lan_ip():
             return socket.gethostbyname(socket.gethostname())
         except OSError:
             return None
+
+
+def _lan_ip_cached():
+    """``_lan_ip`` 的缓存包装：等待房间每帧都要画房间码，不重复查网卡。"""
+    if "ip" not in _lan_ip_cache:
+        _lan_ip_cache["ip"] = _lan_ip()
+    return _lan_ip_cache["ip"]
 
 
 def _unstarted_lobby(controller):

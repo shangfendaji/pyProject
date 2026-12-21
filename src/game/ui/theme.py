@@ -38,6 +38,12 @@ class Theme:
     card_outline: tuple
     card_bg: tuple
     lobby_unready: tuple
+    on_accent: tuple
+    enemy_row: tuple
+    enemy_row_down: tuple
+    card_text_on_bg: tuple
+    card_text_muted_on_bg: tuple
+    host_badge_text: tuple
     end_overlay: tuple
     end_title: tuple
 
@@ -69,6 +75,12 @@ DEFAULT_THEME = Theme(
     card_outline=(22, 214, 176),  # #16d6b0（当前回合描边 / Host 边框）
     card_bg=(246, 246, 240),
     lobby_unready=(12, 15, 16),
+    on_accent=(255, 255, 255),
+    enemy_row=(250, 235, 225),
+    enemy_row_down=(235, 235, 235),
+    card_text_on_bg=(255, 255, 255),
+    card_text_muted_on_bg=(230, 236, 230),
+    host_badge_text=(12, 15, 16),
     end_overlay=(40, 40, 40),
     end_title=(255, 220, 120),
 )
@@ -100,6 +112,12 @@ DARK_THEME = Theme(
     card_outline=(22, 214, 176),
     card_bg=(46, 48, 54),
     lobby_unready=(12, 15, 16),
+    on_accent=(255, 255, 255),
+    enemy_row=(58, 52, 48),
+    enemy_row_down=(48, 50, 54),
+    card_text_on_bg=(255, 255, 255),
+    card_text_muted_on_bg=(230, 236, 230),
+    host_badge_text=(12, 15, 16),
     end_overlay=(18, 18, 20),
     end_title=(255, 220, 120),
 )
