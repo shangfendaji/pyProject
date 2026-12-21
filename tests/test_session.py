@@ -444,23 +444,26 @@ def test_downed_enemies_skip_their_turn():
 
 
 def test_defeating_the_boss_wins_the_battle():
-    def effect(action, actor, target):
-        if action == "attack" and target.boss:
+    def kill_all_attack(action, actor, target):
+        if action == "attack":
             target.hp = 0
         return None
 
     game = start_combat(
-        ["Boss", "杂兵"], [make_player(seat=1)], ScriptedResolver(effect)
+        ["Boss", "杂兵"], [make_player(seat=1)], ScriptedResolver(kill_all_attack)
     )
 
-    result = game.step({"type": "action", "action": "attack", "target": 0})
+    # Boss + 杂兵 两个敌人；攻击 target 0（Boss）→ end_turn → 敌人轮完 → 攻击 target 1（杂兵）
+    game.step({"type": "action", "action": "attack", "target": 0})
+    game.step({"type": "end_turn"})
+    game.step({"type": "action", "action": "attack", "target": 1})
+    game.step({"type": "end_turn"})
 
-    assert game.phase == session_module.PHASE_OVER
-    assert game.outcome == session_module.OUTCOME_WIN
-    assert result["outcome"] == session_module.OUTCOME_WIN
-    assert "击败 Boss，战斗胜利" in result["log"]
-    with pytest.raises(SessionError):
-        game.step({"type": "end_turn"})
+    # v1.3: 击败 Boss + 敌人全灭 → 回 EXPLORE，不是直接 OVER
+    assert game.phase == session_module.PHASE_EXPLORE
+    assert game.outcome is None
+    assert game.boss_defeated is True
+    assert game.enemies == []
 
 
 def test_clearing_all_enemies_wins_when_there_is_no_boss():
@@ -476,9 +479,12 @@ def test_clearing_all_enemies_wins_when_there_is_no_boss():
     game.step({"type": "end_turn"})
     result = game.step({"type": "action", "action": "attack", "target": 1})
 
-    assert game.phase == session_module.PHASE_OVER
-    assert game.outcome == session_module.OUTCOME_WIN
-    assert "敌人全灭，战斗胜利" in result["log"]
+    # v1.3: 无 Boss 遭遇战清完 → 回 EXPLORE，不置 boss_defeated
+    assert game.phase == session_module.PHASE_EXPLORE
+    assert game.outcome is None
+    assert game.boss_defeated is False
+    assert game.enemies == []
+    assert "敌人全灭，返回探索阶段" in result["log"]
 
 
 def test_all_players_downed_loses_the_battle():
@@ -546,6 +552,15 @@ def test_explore_move_then_combat_to_victory_is_reproducible():
         snapshots.append(
             game.step({"type": "action", "action": "attack", "target": 0})
         )
+        snapshots.append(
+            game.step({"type": "end_turn"})
+        )
+        snapshots.append(
+            game.step({"type": "action", "action": "attack", "target": 1})
+        )
+        snapshots.append(
+            game.step({"type": "end_turn"})
+        )
         return snapshots
 
     first, second = play(), play()
@@ -554,9 +569,14 @@ def test_explore_move_then_combat_to_victory_is_reproducible():
     assert [snap["phase"] for snap in first] == [
         session_module.PHASE_EXPLORE,
         session_module.PHASE_COMBAT,
-        session_module.PHASE_OVER,
+        session_module.PHASE_COMBAT,   # 杀 Boss，杂兵还在
+        session_module.PHASE_COMBAT,   # end_turn → 敌人轮完 → 回玩家
+        session_module.PHASE_EXPLORE,  # 杀杂兵 → 敌人全灭 → 回探索
+        session_module.PHASE_EXPLORE,  # end_turn 正常探索换座
     ]
-    assert first[-1]["outcome"] == session_module.OUTCOME_WIN
+    # v1.3: 击败 Boss + 清完敌人 → 回 EXPLORE 等撤离；outcome 仍为 None
+    assert first[-1]["outcome"] is None
+    assert first[-1]["boss_defeated"] is True
 
 
 def test_snapshot_describes_initial_state_without_stepping():
