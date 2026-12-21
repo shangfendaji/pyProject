@@ -551,7 +551,7 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
     )
     if tags:
         canvas.text(
-            x + w - 108, y + 26,
+            x + 128, y + 26,
             "·".join(tags),
             theme.accent,
             size=11,
