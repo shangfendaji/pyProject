@@ -30,9 +30,20 @@ def _inside(rect, x, y):
     return rx <= x < rx + rw and ry <= y < ry + rh
 
 
+def _player_position(player):
+    """玩家的占格坐标；已撤离（pos=None）时返回 None。"""
+    pos = player.get("pos", [0, 0])
+    if pos is None:
+        return None
+    return (pos[0], pos[1])
+
+
 def _move_intent(player, x, y, chapter_map=None, view=None):
     """点击地图点 → 相邻一格直接走；远程 → BFS 路径规划（允许跨过敌人/队友当中间格）。"""
-    px, py = player.get("pos", [0, 0])
+    position = _player_position(player)
+    if position is None:
+        return None
+    px, py = position
     if (px, py) == (x, y):
         return None
     if abs(x - px) + abs(y - py) == 1:
@@ -47,7 +58,7 @@ def _move_intent(player, x, y, chapter_map=None, view=None):
 
 def _find_path(start, goal, chapter_map, view):
     """BFS 最短路径；活敌人和所有队友（含倒地）占格（GLOSSARY.md：实体独占一格），
-    死敌人尸体格不占格可停留，goal 必须空。"""
+    死敌人尸体格不占格可停留，goal 必须空。已撤离玩家不占格。"""
     cells = chapter_map.cells
     if start == goal:
         return None
@@ -59,11 +70,13 @@ def _find_path(start, goal, chapter_map, view):
         tuple(e.get("pos")) for e in view.get("enemies", [])
         if e.get("pos") and not e.get("down")
     }
-    # 所有队友（含倒地）都占格：GLOSSARY.md L50「一个实体（玩家或敌人）独占一格」
+    # 未撤离的队友（含倒地）都占格：GLOSSARY.md L50「一个实体（玩家或敌人）独占一格」
     # 倒地角色跳过行动但仍是实体，与 session._handle_move 保持一致。
     player_positions = {
-        tuple(p.get("pos")) for p in view.get("players", [])
+        _player_position(p) for p in view.get("players", [])
+        if not p.get("evacuated")
     }
+    player_positions.discard(None)
     player_positions.discard(start)
     occupied = enemy_positions | player_positions
     if goal in occupied:
@@ -103,7 +116,7 @@ def _player_action_intent(view, target_seat):
     if current is None or target_seat == current.get("seat"):
         return None
     target = render.player_by_seat(view, target_seat)
-    if target is None:
+    if target is None or target.get("evacuated"):
         return None
     action = "revive" if target.get("downed") else "heal"
     return {"type": "action", "action": action, "target": target_seat}
@@ -230,7 +243,20 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
     if key in ("enter", "return"):
         return {"type": "end_turn"}
     if key == "e" and phase == session_module.PHASE_EXPLORE:
-        return {"type": "action", "action": "investigate"}
+        current = render.current_player(view)
+        if current is None:
+            return None
+        position = _player_position(current)
+        if position is None:
+            return None
+        cell = chapter_map.cell_at(*position)
+        # 撤离优先于调查：撤离点格 → evacuate，调查点格 → investigate；
+        # 撤离点格永远不带调查点（GLOSSARY / yefan spec），判断顺序只是保险。
+        if position in chapter_map.exit_points:
+            return {"type": "action", "action": "evacuate"}
+        if cell is not None and cell.event_id:
+            return {"type": "action", "action": "investigate"}
+        return None
     # 探索 + 战斗阶段都能移动（PR #59 v1.1.1 规则）
     if phase not in (session_module.PHASE_EXPLORE, session_module.PHASE_COMBAT):
         return None
@@ -241,7 +267,10 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
     current = render.current_player(view)
     if current is None:
         return None
-    px, py = current.get("pos", [0, 0])
+    position = _player_position(current)
+    if position is None:
+        return None
+    px, py = position
     target = (px + delta[0], py + delta[1])
     if chapter_map.cell_at(*target) is None:
         return None

@@ -35,6 +35,7 @@ ENEMY_DOWN_COLOR = (150, 150, 150)
 RANGE_HIGHLIGHT = (255, 215, 90)
 MY_SEAT_COLOR = (255, 236, 170)
 OTHER_SEAT_COLOR = (238, 238, 238)
+EXIT_BADGE_COLOR = (24, 128, 72)
 MARKER_SYMBOLS = {
     board_module.MARKER_SPAWN: "S",
     board_module.MARKER_EXIT: "E",
@@ -211,7 +212,9 @@ def player_attack_range(player):
 
 def can_reach_tile(player, chapter_map, point):
     """该玩家能否攻击到 point：射程 + （远程）视线，复用 combat 的判定。"""
-    pos = player.get("pos", [0, 0])
+    pos = player.get("pos")
+    if pos is None:
+        return False
     return in_range_and_sight(
         (pos[0], pos[1]), point, player_attack_range(player), chapter_map.cells
     )
@@ -234,7 +237,13 @@ def attack_tiles(view, chapter_map):
 def _draw_map(canvas, chapter_map, view, layout: Layout):
     players_by_pos = {}
     for player in view.get("players", []):
+        if player.get("evacuated"):
+            # 已撤离玩家离场：不画在地图上（v1.3）。
+            continue
         pos = player.get("pos", [0, 0])
+        # 旧快照缺坐标时按 (0,0) 兜底，避免崩溃。
+        if pos is None:
+            continue
         players_by_pos.setdefault((pos[0], pos[1]), []).append(player)
     enemies_by_pos = {}
     for enemy in view.get("enemies", []):
@@ -252,6 +261,9 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
         if cell.event_id:
             canvas.text(rx + 13, ry + 11, "?", ACCENT, size=20)
         for row, marker in enumerate(cell.markers):
+            if marker == board_module.MARKER_EXIT:
+                # 撤离点用右下角醒目的绿色角标绘制，见下。
+                continue
             canvas.text(
                 rx + 4,
                 ry + rh - 18 - row * 14,
@@ -259,6 +271,13 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 MUTED,
                 size=12,
             )
+        if (
+            (x, y) in chapter_map.exit_points
+            or board_module.MARKER_EXIT in cell.markers
+        ):
+            badge_x, badge_y = rx + rw - 24, ry + 4
+            canvas.rect(badge_x, badge_y, 20, 20, EXIT_BADGE_COLOR, None)
+            canvas.text(badge_x + 5, badge_y + 2, "E", (255, 255, 255), size=14)
         players = players_by_pos.get((x, y), [])
         for index, player in enumerate(players):
             # 同格多人时错开叠放，保证每个人都与站位可见。
@@ -366,9 +385,12 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None):
         else:
             fill = OTHER_SEAT_COLOR
         canvas.rect(row_x, row_y, row_w, row_h, fill, TILE_OUTLINE)
-        state = (
-            "倒地" if player.get("downed") else f"HP {player.get('hp', 0)}/{player.get('max_hp', 0)}"
-        )
+        if player.get("evacuated"):
+            state = "已撤离"
+        elif player.get("downed"):
+            state = "倒地"
+        else:
+            state = f"HP {player.get('hp', 0)}/{player.get('max_hp', 0)}"
         prefix = "★ " if mine else ""
         canvas.text(
             layout.panel_x + 6,

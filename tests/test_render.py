@@ -25,16 +25,17 @@ def make_enemy(index, name="杂兵", pos=(1, 0), enemy_range=1, hp=8, max_hp=8, 
     }
 
 
-def make_player(seat, name, pos=(0, 0), hp=24, max_hp=24, move_points=3, downed=False, player_range=1):
+def make_player(seat, name, pos=(0, 0), hp=24, max_hp=24, move_points=3, downed=False, player_range=1, evacuated=False):
     return {
         "seat": seat,
         "name": name,
-        "pos": list(pos),
+        "pos": list(pos) if pos is not None else None,
         "hp": hp,
         "max_hp": max_hp,
         "move_points": move_points,
         "downed": downed,
         "range": player_range,
+        "evacuated": evacuated,
     }
 
 
@@ -593,3 +594,78 @@ def test_lobby_host_sees_start_button_only_when_can_start():
     assert input_module.handle_lobby_click(
         click, lobby, layout=layout, your_seat=1
     ) is None
+
+
+# ---- v1.3：撤离点与已撤离状态渲染 ----
+
+
+def test_exit_point_tile_draws_exit_marker():
+    chapter_map = load_map("chapter1")
+    assert chapter_map.exit_points == [(12, 1)]
+    view = make_view()
+    canvas = RecordingCanvas()
+
+    layout = render.render(canvas, view, chapter_map)
+
+    exit_x, exit_y = chapter_map.exit_points[0]
+    tile_x = layout.map_x + exit_x * layout.tile_size
+    tile_y = layout.map_y + exit_y * layout.tile_size
+    exit_texts = [
+        (text, x, y)
+        for text, x, y, _size in canvas.texts
+        if text == "E"
+    ]
+    assert exit_texts
+    assert any(
+        tile_x <= x < tile_x + layout.tile_size
+        and tile_y <= y < tile_y + layout.tile_size
+        for _text, x, y in exit_texts
+    )
+    # 撤离点用醒目的绿色角标，而不是普通灰色标记。
+    assert any(
+        fill == render.EXIT_BADGE_COLOR
+        and tile_x <= x < tile_x + layout.tile_size
+        and tile_y <= y < tile_y + layout.tile_size
+        for x, y, _w, _h, fill, _outline in canvas.rects
+    )
+
+
+def test_evacuated_player_is_not_drawn_on_map_but_shown_in_panel():
+    chapter_map = load_map("chapter1")
+    view = make_view(
+        phase=session.PHASE_EXPLORE,
+        players=[
+            make_player(1, "玩家1", pos=(2, 2), evacuated=True),
+            make_player(2, "玩家2", pos=(3, 3)),
+        ],
+    )
+    canvas = RecordingCanvas()
+
+    layout = render.render(canvas, view, chapter_map)
+
+    # 已撤离玩家不在地图格上画出来（不画方块、不画名字）。
+    tile_x = layout.map_x + 2 * layout.tile_size
+    tile_y = layout.map_y + 2 * layout.tile_size
+    assert not any(
+        x == tile_x + 6 and y == tile_y + 6 and fill == render.PLAYER_COLOR
+        for x, y, _w, _h, fill, _outline in canvas.rects
+    )
+    map_texts = [
+        text for text, x, y, _size in canvas.texts
+        if tile_x <= x < tile_x + layout.tile_size
+        and tile_y <= y < tile_y + layout.tile_size
+    ]
+    assert "玩家1" not in map_texts
+
+    # 队伍面板仍显示该玩家，并标注「已撤离」（不是「倒地」）。
+    panel_texts = [
+        text for text, x, _y, _size in canvas.texts
+        if x >= layout.panel_x
+    ]
+    row = render.player_row_rect(0, layout)
+    row_texts = [
+        text for text, _x, y, _size in canvas.texts
+        if row[1] <= y < row[1] + row[3]
+    ]
+    assert any("玩家1" in text and "已撤离" in text for text in row_texts)
+    assert not any("倒地" in text for text in row_texts)
