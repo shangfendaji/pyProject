@@ -334,42 +334,6 @@ class TestDamageHealDownRevive:
 
 
 # ---------------------------------------------------------------------------
-# 体力 / 魔力
-# ---------------------------------------------------------------------------
-
-
-class TestStaminaMana:
-    def test_spend_stamina(self):
-        p = PlayerCharacter("丁铭", "战士", 1)
-        p.spend_stamina(3)
-        assert p.stamina == 19
-
-    def test_spend_stamina_insufficient(self):
-        p = PlayerCharacter("丁铭", "战士", 1)
-        with pytest.raises(ValueError, match="体力不足"):
-            p.spend_stamina(23)
-        assert p.stamina == 22  # 未扣减
-
-    def test_restore_stamina_capped(self):
-        p = PlayerCharacter("丁铭", "战士", 1)
-        p.spend_stamina(5)
-        assert p.restore_stamina(100) == 5
-        assert p.stamina == 22
-
-    def test_spend_mana_insufficient(self):
-        p = PlayerCharacter("谢诗祺", "法师", 3)
-        with pytest.raises(ValueError, match="魔力不足"):
-            p.spend_mana(35)
-        assert p.mana == 34
-
-    def test_restore_mana_capped(self):
-        p = PlayerCharacter("谢诗祺", "法师", 3)
-        p.spend_mana(4)
-        assert p.restore_mana(1) == 1
-        assert p.mana == 31
-
-
-# ---------------------------------------------------------------------------
 # 验收标准 3：序列化往返 + 旧存档兼容
 # ---------------------------------------------------------------------------
 
@@ -378,8 +342,8 @@ class TestSerializationRoundtrip:
     def test_full_roundtrip(self):
         p = PlayerCharacter("丁铭", "战士", 1, weapon="长剑", x=2, y=4)
         p.take_damage(5)
-        p.spend_stamina(3)
-        p.spend_mana(2)
+        p.stamina -= 3
+        p.mana -= 2
         data = p.to_dict()
         p2 = PlayerCharacter.from_dict(data)
         assert p2.name == "丁铭"

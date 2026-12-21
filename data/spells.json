@@ -1,5 +1,16 @@
 [
   {
+    "id": "mend",
+    "name": "修复术",
+    "roles": ["法师"],
+    "kind": "heal",
+    "cost": 2,
+    "attribute": "智力",
+    "heal_dice": "1d4",
+    "range": 3,
+    "description": "以奥术能量缝合伤口，恢复一名队友 1d4 + 智力调整值 HP。"
+  },
+  {
     "id": "fire_bolt",
     "name": "火焰箭",
     "roles": ["法师"],

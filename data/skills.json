@@ -1,5 +1,16 @@
 [
   {
+    "id": "bandage",
+    "name": "包扎",
+    "roles": ["战士", "游侠", "法师", "医师"],
+    "kind": "heal",
+    "cost": 2,
+    "attribute": "感知",
+    "heal_dice": "1d4",
+    "range": 1,
+    "description": "通用急救包扎，恢复一名队友 1d4 + 感知调整值 HP。"
+  },
+  {
     "id": "power_strike",
     "name": "强力打击",
     "roles": ["战士"],

@@ -67,22 +67,16 @@ class PlayerCharacter:
         self.attributes: dict[str, int] = dict(attributes)
 
         # 派生值（一次性算好，战斗系统只读这些字段）
-        self.max_hp: int = 10 + self.attributes["体质"] + tmpl["hp_bonus"]
+        derived = self._derive_stats(self.attributes, tmpl)
+        self.max_hp: int = derived["max_hp"]
         self.hp: int = hp if hp is not None else self.max_hp
-        self.move: int = self._derive_move(self.attributes["敏捷"])
-        str_mod = self.ability_mod("力量")
-        self.attack: int = str_mod
-        self.strength: int = str_mod
-        self.ac: int = 10 + self.ability_mod("敏捷")
-        self.max_stamina: int = (
-            5
-            + (self.attributes["力量"] + self.attributes["体质"]) // 2
-            + tmpl["stamina_bonus"]
-        )
+        self.move: int = derived["move"]
+        self.attack: int = derived["attack"]
+        self.strength: int = derived["strength"]
+        self.ac: int = derived["ac"]
+        self.max_stamina: int = derived["max_stamina"]
         self.stamina: int = self.max_stamina
-        self.max_mana: int = (
-            self.attributes["智力"] + self.attributes["感知"] + tmpl["mana_bonus"]
-        )
+        self.max_mana: int = derived["max_mana"]
         self.mana: int = self.max_mana
 
         self.weapon_name: str | None = weapon
@@ -139,39 +133,32 @@ class PlayerCharacter:
             return 3
         return 4
 
+    @staticmethod
+    def _derive_stats(attributes: dict[str, int], tmpl: dict) -> dict[str, int]:
+        """按 DnD 公式从六大属性派生全部战斗数值（构造与反序列化共用）。
+
+        HP=10+体质+职业加值；移动按敏捷档位；命中/伤害=力量调整值；
+        AC=10+敏捷调整值；体力=5+(力量+体质)//2+加值；魔力=智力+感知+加值。
+        """
+        str_mod = (attributes["力量"] - 10) // 2
+        return {
+            "max_hp": 10 + attributes["体质"] + tmpl["hp_bonus"],
+            "move": PlayerCharacter._derive_move(attributes["敏捷"]),
+            "attack": str_mod,
+            "strength": str_mod,
+            "ac": 10 + (attributes["敏捷"] - 10) // 2,
+            "max_stamina": (
+                5
+                + (attributes["力量"] + attributes["体质"]) // 2
+                + tmpl["stamina_bonus"]
+            ),
+            "max_mana": (
+                attributes["智力"] + attributes["感知"] + tmpl["mana_bonus"]
+            ),
+        }
+
     # ---- 体力 / 魔力 ----
-
-    def spend_stamina(self, amount: int) -> None:
-        """消耗体力；不足抛 ValueError（由 combat 层包成 CombatError）。"""
-        if amount < 0:
-            raise ValueError("消耗量不能为负")
-        if self.stamina < amount:
-            raise ValueError(
-                f"体力不足：需要 {amount}，当前 {self.stamina}"
-            )
-        self.stamina -= amount
-
-    def spend_mana(self, amount: int) -> None:
-        """消耗魔力；不足抛 ValueError。"""
-        if amount < 0:
-            raise ValueError("消耗量不能为负")
-        if self.mana < amount:
-            raise ValueError(f"魔力不足：需要 {amount}，当前 {self.mana}")
-        self.mana -= amount
-
-    def restore_stamina(self, amount: int) -> int:
-        """恢复体力（不超上限），返回实际恢复量。"""
-        amount = max(0, amount)
-        actual = min(amount, self.max_stamina - self.stamina)
-        self.stamina += actual
-        return actual
-
-    def restore_mana(self, amount: int) -> int:
-        """恢复魔力（不超上限），返回实际恢复量。"""
-        amount = max(0, amount)
-        actual = min(amount, self.max_mana - self.mana)
-        self.mana += actual
-        return actual
+    # 仅持有字段与上限；消耗/恢复结算由谢诗祺在 combat/session 层实现。
 
     # ---- 武器接口 ----
 
@@ -291,29 +278,17 @@ class PlayerCharacter:
         obj.seat = seat
         obj.attributes = dict(attributes)
 
-        # 派生字段：旧存档带值沿用，否则按属性重算
-        obj.max_hp = data.get(
-            "max_hp", 10 + obj.attributes["体质"] + tmpl["hp_bonus"]
-        )
+        # 派生字段：旧存档带值沿用，否则按统一派生公式重算
+        derived = cls._derive_stats(obj.attributes, tmpl)
+        obj.max_hp = data.get("max_hp", derived["max_hp"])
         obj.hp = data["hp"]
-        obj.move = data.get("move", cls._derive_move(obj.attributes["敏捷"]))
-        default_str_mod = (obj.attributes["力量"] - 10) // 2
-        obj.attack = data.get("attack", default_str_mod)
-        obj.strength = data.get("strength", default_str_mod)
-        obj.ac = data.get(
-            "ac", 10 + (obj.attributes["敏捷"] - 10) // 2
-        )
-        default_max_stamina = (
-            5
-            + (obj.attributes["力量"] + obj.attributes["体质"]) // 2
-            + tmpl["stamina_bonus"]
-        )
-        obj.max_stamina = data.get("max_stamina", default_max_stamina)
+        obj.move = data.get("move", derived["move"])
+        obj.attack = data.get("attack", derived["attack"])
+        obj.strength = data.get("strength", derived["strength"])
+        obj.ac = data.get("ac", derived["ac"])
+        obj.max_stamina = data.get("max_stamina", derived["max_stamina"])
         obj.stamina = data.get("stamina", obj.max_stamina)
-        default_max_mana = (
-            obj.attributes["智力"] + obj.attributes["感知"] + tmpl["mana_bonus"]
-        )
-        obj.max_mana = data.get("max_mana", default_max_mana)
+        obj.max_mana = data.get("max_mana", derived["max_mana"])
         obj.mana = data.get("mana", obj.max_mana)
 
         obj.weapon_name = data.get("weapon_name")

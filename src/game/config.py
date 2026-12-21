@@ -4,6 +4,8 @@
 数值初稿见设计访谈，平衡性调整在此统一修改。
 """
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
@@ -21,12 +23,14 @@ DISTANCE_MANHATTAN = "manhattan"
 
 # ---- 角色（职业） ----
 # v1.4：职业不再写死 HP/移动/命中/伤害/AC 定值，全部改由六大属性派生。
-# 职业只提供三类加值 + 一套快速开局的默认属性。
 # 字段：hp_bonus(HP加值), stamina_bonus(体力加值), mana_bonus(魔力加值),
+#       skills/spells(技能/法术槽位，id 对应 data/skills.json / spells.json),
 #       default_attributes(快速开局默认属性，角色创建界面走完整 33 点分配)
 ROLES = {
     "战士": {
         "hp_bonus": 6, "stamina_bonus": 3, "mana_bonus": 0,
+        "skills": ["power_strike", "second_wind", "bandage"],
+        "spells": [],
         "default_attributes": {
             "力量": 16, "敏捷": 12, "体质": 12,
             "智力": 5, "感知": 8, "魅力": 10,
@@ -34,6 +38,8 @@ ROLES = {
     },
     "游侠": {
         "hp_bonus": 4, "stamina_bonus": 2, "mana_bonus": 0,
+        "skills": ["precise_shot", "field_dressing", "bandage"],
+        "spells": ["hunters_mark"],
         "default_attributes": {
             "力量": 10, "敏捷": 16, "体质": 10,
             "智力": 8, "感知": 12, "魅力": 7,
@@ -41,6 +47,8 @@ ROLES = {
     },
     "法师": {
         "hp_bonus": -4, "stamina_bonus": -2, "mana_bonus": 6,
+        "skills": ["arcane_blow", "bandage"],
+        "spells": ["fire_bolt", "frost_cone", "mend"],
         "default_attributes": {
             "力量": 10, "敏捷": 12, "体质": 8,
             "智力": 16, "感知": 12, "魅力": 5,
@@ -48,6 +56,8 @@ ROLES = {
     },
     "医师": {
         "hp_bonus": 0, "stamina_bonus": 0, "mana_bonus": 3,
+        "skills": ["healing_touch", "rebuke", "bandage"],
+        "spells": ["cure_wounds", "sacred_flame"],
         "default_attributes": {
             "力量": 8, "敏捷": 12, "体质": 12,
             "智力": 10, "感知": 16, "魅力": 5,

@@ -116,3 +116,25 @@ class TestSkillSpellData:
         assert fire["kind"] == "damage"
         assert fire["damage_dice"] == "1d6"
         assert fire["attribute"] == "智力"
+
+    def test_role_slots_reference_existing_entries(self):
+        """ROLES 的技能/法术槽位 id 必须存在于数据表，且数据表 roles 覆盖该职业。"""
+        skills = {e["id"]: e for e in config.load_skills()}
+        spells = {e["id"]: e for e in config.load_spells()}
+        for role, tmpl in config.ROLES.items():
+            for sid in tmpl["skills"]:
+                assert sid in skills, f"{role} 槽位引用不存在的技能 {sid}"
+                assert role in skills[sid]["roles"]
+            for sid in tmpl["spells"]:
+                assert sid in spells, f"{role} 槽位引用不存在的法术 {sid}"
+                assert role in spells[sid]["roles"]
+
+    def test_each_role_has_damage_and_heal_options(self):
+        """每职业的技能+法术合集中兼有伤害类与治疗类（通用条目计入）。"""
+        for role, tmpl in config.ROLES.items():
+            entries = [
+                e for e in config.load_skills() + config.load_spells()
+                if e["id"] in tmpl["skills"] + tmpl["spells"]
+            ]
+            kinds = {e["kind"] for e in entries}
+            assert kinds == {"damage", "heal"}, f"{role} 缺少伤害或治疗类"
