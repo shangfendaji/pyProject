@@ -372,6 +372,18 @@ def test_use_theme_rejects_unknown_name():
         theme_module.use_theme("rainbow")
 
 
+def test_theme_switch_does_not_leak_to_next_test():
+    """前一个测试把主题切成 dark 不还原，下一个测试仍应是 default（conftest 兜底）。"""
+    assert theme_module.active_theme().name == "default"
+    theme_module.use_theme("dark")
+    assert theme_module.active_theme().name == "dark"
+    # 故意不还原：靠 tests/conftest.py 的 autouse fixture 给下一个测试还原。
+
+
+def test_theme_is_default_after_previous_test_switched():
+    assert theme_module.active_theme().name == "default"
+
+
 def test_dark_theme_has_all_fields_and_same_shape():
     assert set(theme_module.THEMES) == {"default", "dark"}
     assert theme_module.THEMES["dark"].name == "dark"
