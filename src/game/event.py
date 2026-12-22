@@ -35,6 +35,9 @@ class EventResult:
     message: str = ""
     heal: dict[int, int] = field(default_factory=dict)           # seat -> 恢复量
     damage: dict[int, int] = field(default_factory=dict)          # seat -> 扣血量
+    # 落地后的实际增减（受 max_hp 上限、hp 下限约束），供日志显示真实数值。
+    heal_applied: dict[int, int] = field(default_factory=dict)
+    damage_applied: dict[int, int] = field(default_factory=dict)
     grant_weapon: dict[int, str] = field(default_factory=dict)    # seat -> 武器名
     spawn_request: dict[str, list[Any]] = field(
         default_factory=lambda: {"enemies": []}
@@ -147,14 +150,20 @@ class EventEngine:
         party: list[PlayerCharacter],
         consumed: set[str] | None,
     ) -> None:
-        """将 EventResult 落地：HP 增减 → party 角色；once 标记 → consumed 集合。"""
+        """将 EventResult 落地：HP 增减 → party 角色；once 标记 → consumed 集合。
+
+        同时把角色实际的恢复/扣减量记进 heal_applied / damage_applied，
+        使上层日志能显示真实数值（满血治疗会被截断为 0）。
+        """
         by_seat = {p.seat: p for p in party}
         for seat, amt in result.heal.items():
-            if seat in by_seat:
-                by_seat[seat].heal(amt)
+            member = by_seat.get(seat)
+            if member is not None:
+                result.heal_applied[seat] = member.heal(amt)
         for seat, amt in result.damage.items():
-            if seat in by_seat:
-                by_seat[seat].take_damage(amt)
+            member = by_seat.get(seat)
+            if member is not None:
+                result.damage_applied[seat] = member.take_damage(amt)
         for seat, weapon_name in result.grant_weapon.items():
             if seat in by_seat:
                 by_seat[seat].equip(weapon_name)

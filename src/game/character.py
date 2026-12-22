@@ -191,14 +191,6 @@ class PlayerCharacter:
         self.mana += actual
         return actual
 
-    def stamina_regen(self) -> int:
-        """每回合体力恢复量：力量//4 + 1（v1.4 spec）。"""
-        return self.attributes["力量"] // 4 + 1
-
-    def mana_regen(self) -> int:
-        """每回合魔力恢复量：1（v1.4 spec）。"""
-        return 1
-
     # ---- 武器接口 ----
 
     def equip(self, weapon_name: str) -> None:

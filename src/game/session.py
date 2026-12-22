@@ -162,12 +162,15 @@ class GameSession:
         )
 
     def _start_turn(self):
-        """回合开始：恢复体力/魔力、重置当前玩家的移动力、清除已行动标志。"""
+        """回合开始：恢复体力/魔力、重置当前玩家的移动力、清除已行动标志。
+
+        恢复量按 spec v1.4：体力 `力量//4+1`、魔力 `1`，两者都不超过上限。
+        """
         self.acted = False
         player = self._current_player()
         if player is not None:
-            player.restore_stamina(player.stamina_regen())
-            player.restore_mana(player.mana_regen())
+            player.restore_stamina(player.attributes["力量"] // 4 + 1)
+            player.restore_mana(1)
             self.move_points[player.seat] = player.move
 
     def _continue_turn(self):
@@ -317,25 +320,27 @@ class GameSession:
         """把检定的掷骰明细与实际数值写成可核对的日志。
 
         大成功/大失败时不输出分支原文(message)，因为原文里的数值没有翻倍，
-        与真实结算矛盾；改为只报实际数值。
+        与真实结算矛盾；改为只报实际数值。实际值取 heal_applied /
+        damage_applied（受 HP 上限/下限约束），而不是分支名义值。
         """
         lines = []
         if result.natural is not None:
             if result.critical:
                 lines.append(f"{result.critical}（d20={result.natural}，无视修正）")
             else:
-                total = result.natural + (result.modifier or 0)
+                modifier = result.modifier or 0
+                total = result.natural + modifier
                 lines.append(
-                    f"d20={result.natural} + 调整 {result.modifier:+d} = {total} "
+                    f"d20={result.natural} + 调整 {modifier:+d} = {total} "
                     f"对抗 DC {result.dc}"
                 )
         if result.message and not result.critical:
             lines.append(result.message)
-        for seat, amount in result.heal.items():
+        for seat, amount in (result.heal_applied or result.heal).items():
             target = self._player_by_seat(seat)
             name = target.name if target is not None else f"seat {seat}"
             lines.append(f"{name} 实际恢复 {amount} 点 HP")
-        for seat, amount in result.damage.items():
+        for seat, amount in (result.damage_applied or result.damage).items():
             target = self._player_by_seat(seat)
             name = target.name if target is not None else f"seat {seat}"
             lines.append(f"{name} 实际受到 {amount} 点伤害")
@@ -675,10 +680,13 @@ class GameSession:
         return self._broadcast(log)
 
     def _mark_acted(self, log):
-        """战斗阶段行动完成（攻击/治疗/复活）：标记本回合已行动，不自动换人。"""
+        """战斗阶段行动完成（攻击/治疗/复活/技能法术）：标记已行动，不自动换人。
+
+        `_check_combat_outcome` 可能在这里把阶段切回探索并追加日志，
+        因此必须先调用它、再统一广播。
+        """
         self.acted = True
-        if self._check_combat_outcome(log):
-            return self._broadcast(log)
+        self._check_combat_outcome(log)
         return self._broadcast(log)
 
     def _advance_player_turn(self):

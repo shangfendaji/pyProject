@@ -11,22 +11,9 @@ from game.board import Cell
 from game.character import PlayerCharacter
 from game.event import EventEngine, EventResult
 from game.session import GameSession, SessionError
+from tests._helpers import FixedRng
 
 CHECK_EVENT_ID = "E_004"   # 古老石碑：dc 12，成功 +6 HP，失败 -2 HP
-
-
-class FixedRng:
-    """按脚本顺序返回 randint，并记录调用次数。"""
-
-    def __init__(self, *values):
-        self.values = list(values)
-        self.calls = 0
-
-    def randint(self, a, b):
-        self.calls += 1
-        if not self.values:
-            raise AssertionError("随机源被额外消耗")
-        return self.values.pop(0)
 
 
 def make_cells():

@@ -13,20 +13,7 @@ from game.character import PlayerCharacter
 from game.combat import CombatError, CombatResolver
 from game.event import EventResult
 from game.session import EnemyState, GameSession, SessionError
-
-
-class FixedRng:
-    """按脚本顺序返回 randint；耗尽即报错，用来发现意外的额外掷骰。"""
-
-    def __init__(self, *values):
-        self.values = list(values)
-        self.calls = 0
-
-    def randint(self, a, b):
-        self.calls += 1
-        if not self.values:
-            raise AssertionError("随机源被额外消耗")
-        return self.values.pop(0)
+from tests._helpers import FixedRng
 
 
 def make_cells():
@@ -92,9 +79,19 @@ class TestTurnResourceRegen:
         assert p2.stamina == 3           # 法师 力量10//4+1
 
     def test_regen_amount_follows_strength(self):
-        assert warrior().stamina_regen() == 5   # 16//4+1
-        assert mage().stamina_regen() == 3      # 10//4+1
-        assert warrior().mana_regen() == 1
+        """恢复量由属性驱动：战士力量16→5，法师力量10→3；魔力固定 1。"""
+        w = warrior()
+        w.stamina = 0
+        w.mana = 0
+        m = mage(seat=2)
+        m.stamina = 0
+        m.mana = 0
+        game = GameSession(chapter_id="c", cells=make_cells(), players=[w, m])
+        assert w.stamina == 5          # 16//4+1
+        assert w.mana == 1
+        game.step({"type": "end_turn"})
+        assert m.stamina == 3          # 10//4+1
+        assert m.mana == 1
 
     def test_entering_combat_does_not_restore_again(self):
         """进战斗是同一回合的延续，不能再触发一次资源恢复。"""
