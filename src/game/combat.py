@@ -347,14 +347,15 @@ class CombatResolver:
     def _use_ability(
         self, action: str, actor: "PlayerCharacter", target: Any, ability_id: str
     ) -> str:
-        """技能/法术结算：校验职业与资源 → 消耗 → 治疗或 d20 命中伤害。
+        """技能/法术结算：校验职业与目标 → 扣资源 → 治疗或 d20 命中伤害。
 
-        资源不足、职业不可用、目标非法、超出射程都在掷骰前抛 `CombatError`，
-        保证「不足时拒绝且不掷骰不生效」。伤害类的命中修正与伤害加值都取
-        条目指定的属性调整值，不用武器命中。
+        资源不足、职业不可用、目标非法、超出射程都在扣费与掷骰前抛
+        `CombatError`，保证「不足时拒绝且不掷骰不生效」。治疗类遇到倒地或
+        满血目标时同样不消耗资源。伤害类的命中修正与伤害加值都取条目指定
+        的属性调整值，不用武器命中。
         """
         entry = config.ability_entry(action, ability_id)
-        label = "技能" if action == "skill" else "法术"
+        label = config.ABILITY_ACTIONS[action]["label"]
         if entry is None:
             raise CombatError(f"未知{label}：{ability_id!r}")
         if actor.down:
@@ -364,12 +365,11 @@ class CombatResolver:
                 f"{actor.name}（{actor.role}）不能使用{label} {entry['name']}。"
             )
         self._check_ability_range(actor, target, entry, label)
-        self._spend_ability_cost(actor, action, int(entry["cost"]))
 
         modifier = actor.ability_mod(entry["attribute"])
         if entry["kind"] == "heal":
-            return self._resolve_ability_heal(actor, target, entry, label, modifier)
-        return self._resolve_ability_damage(actor, target, entry, label, modifier)
+            return self._use_heal(actor, target, entry, label, modifier, action)
+        return self._use_damage(actor, target, entry, label, modifier, action)
 
     def _check_ability_range(
         self, actor: Any, target: Any, entry: dict, label: str
@@ -397,23 +397,24 @@ class CombatResolver:
     def _spend_ability_cost(
         actor: "PlayerCharacter", action: str, cost: int
     ) -> None:
-        """扣除体力/魔力；不足由 PlayerCharacter 抛 ValueError，这里转 CombatError。"""
+        """按动作类型扣体力/魔力；不足由角色抛 ValueError，这里转 CombatError。"""
+        spender = getattr(actor, config.ABILITY_ACTIONS[action]["spend"])
         try:
-            if action == "skill":
-                actor.spend_stamina(cost)
-            else:
-                actor.spend_mana(cost)
+            spender(cost)
         except ValueError as exc:
             raise CombatError(str(exc)) from exc
 
-    def _resolve_ability_heal(
-        self, actor: Any, target: Any, entry: dict, label: str, modifier: int
+    def _use_heal(
+        self, actor: Any, target: Any, entry: dict, label: str,
+        modifier: int, action: str,
     ) -> str:
+        """治疗类：目标无效（倒地/满血）时不消耗资源，有效才扣费并掷治疗骰。"""
         prefix = f"{actor.name} 使用{label} {entry['name']} 治疗 {target.name}："
         if target.down:
             return f"{prefix}目标已倒地，无法治疗，需要先复活。"
         if target.hp >= target.max_hp:
             return f"{prefix}HP 已满，没有效果。"
+        self._spend_ability_cost(actor, action, int(entry["cost"]))
         dice_result = roll(entry["heal_dice"], self.rng)
         amount = max(0, dice_result.total + modifier)
         actual = target.heal(amount)
@@ -423,11 +424,14 @@ class CombatResolver:
             f"实际恢复 {actual} 点 HP。"
         )
 
-    def _resolve_ability_damage(
-        self, actor: Any, target: Any, entry: dict, label: str, modifier: int
+    def _use_damage(
+        self, actor: Any, target: Any, entry: dict, label: str,
+        modifier: int, action: str,
     ) -> str:
+        """伤害类：校验目标 → 扣费 → d20 命中 → 伤害骰，任一步失败都不掷骰。"""
         if getattr(target, "down", False):
             raise CombatError(f"{target.name} 已倒地，不能成为攻击目标。")
+        self._spend_ability_cost(actor, action, int(entry["cost"]))
         target_ac = self._ability_target_ac(target)
         outcome = resolve_attack(
             modifier,

@@ -9,7 +9,7 @@ import pytest
 
 from game.board import Cell
 from game.character import PlayerCharacter
-from game.event import EventEngine
+from game.event import EventEngine, EventResult
 from game.session import GameSession, SessionError
 
 CHECK_EVENT_ID = "E_004"   # 古老石碑：dc 12，成功 +6 HP，失败 -2 HP
@@ -181,3 +181,109 @@ class TestEventEngineCheck:
     def test_non_check_event_is_not_two_phase(self):
         engine = EventEngine("chapter1")
         assert engine.is_check("E_005") is False   # 宝箱是 reward 事件
+
+
+# ---------------------------------------------------------------------------
+# 日志可核对性
+# ---------------------------------------------------------------------------
+
+
+class TestCheckLog:
+    def test_log_reports_roll_and_actual_amount(self):
+        game, _engine, _rng = make_session(15)   # 15+3=18 ≥ 12 成功
+        player = game.players[0]
+        player.hp = 10
+        game.step({"type": "action", "action": "investigate"})
+        snapshot = game.step({"type": "action", "action": "confirm_check"})
+        joined = "\n".join(snapshot["log"])
+        assert "对抗 DC 12" in joined
+        assert "实际恢复 6 点 HP" in joined
+
+    def test_critical_log_hides_unscaled_message(self):
+        """大成功时不再输出未翻倍的原文数值，避免与真实结算矛盾。"""
+        game, _engine, _rng = make_session(20)
+        player = game.players[0]
+        player.hp = 10
+        game.step({"type": "action", "action": "investigate"})
+        snapshot = game.step({"type": "action", "action": "confirm_check"})
+        joined = "\n".join(snapshot["log"])
+        assert "恢复 6 HP" not in joined        # 原文的 6 不应出现
+        assert "实际恢复 12 点 HP" in joined
+
+
+# ---------------------------------------------------------------------------
+# 第二段也需要落地 spawn；大成功对 target: all 同样翻倍
+# ---------------------------------------------------------------------------
+
+
+class _CheckWithSpawnStub:
+    """两段式 check 事件，确认后返回 spawn_request。"""
+
+    def is_check(self, event_id):
+        return True
+
+    def get(self, event_id):
+        return {"title": "石像守卫", "kind": "check"}
+
+    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+        return EventResult(
+            event_id=event_id,
+            title="石像守卫",
+            kind="check",
+            spawn_request={"enemies": ["杂兵"]},
+            natural=15,
+            dc=12,
+            modifier=0,
+        )
+
+
+def test_confirm_check_can_start_combat():
+    """check 事件配了 spawn 时，确认后同样要进入战斗阶段。"""
+    cells = {(x, y): Cell() for x in range(3) for y in range(3)}
+    cells[(0, 0)] = Cell(event_id="E_SPAWN")
+    player = make_player()
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[player],
+        event_engine=_CheckWithSpawnStub(),
+    )
+
+    game.step({"type": "action", "action": "investigate"})
+    assert game.pending_check is not None
+
+    game.step({"type": "action", "action": "confirm_check"})
+    assert game.phase == "战斗阶段"
+    assert len(game.enemies) == 1
+
+
+def test_critical_doubles_effect_for_all_targets(tmp_path):
+    """大成功翻倍要覆盖 target: all 分支，而不只是 self。"""
+    import json
+
+    data = {
+        "name": "临时章节",
+        "events": {
+            "E_ALL": {
+                "title": "全队祝福",
+                "kind": "check",
+                "dc": 12,
+                "attribute": "attack",
+                "on_success": {"target": "all", "heal": 3, "message": "全员恢复。"},
+                "on_failure": {"target": "all", "damage": 1, "message": "全员受伤。"},
+            }
+        },
+    }
+    (tmp_path / "tmp_chapter.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    engine = EventEngine("tmp_chapter", events_dir=tmp_path, rng=FixedRng(20))
+    p1 = make_player(seat=1)
+    p2 = make_player(seat=2)
+    p1.name = "甲"
+    p2.name = "乙"
+
+    result = engine.run("E_ALL", trigger=p1, party=[p1, p2], consumed=set())
+
+    assert result.critical == "大成功"
+    assert result.heal == {1: 6, 2: 6}   # 3 × 2，覆盖全队

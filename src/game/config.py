@@ -113,18 +113,34 @@ def spells_for_role(role: str) -> list[dict]:
     return [e for e in load_spells() if role in e["roles"]]
 
 
+# ---- 技能 / 法术动作元信息（单一事实源，避免 session / combat 各处重复分支） ----
+# label：日志用的中文名；id_key：意图里的 id 字段名；
+# spend：消耗的资源扣减方法名；load：数据表加载器。
+ABILITY_ACTIONS = {
+    "skill": {
+        "label": "技能",
+        "id_key": "skill_id",
+        "spend": "spend_stamina",
+        "load": load_skills,
+    },
+    "spell": {
+        "label": "法术",
+        "id_key": "spell_id",
+        "spend": "spend_mana",
+        "load": load_spells,
+    },
+}
+
+
 def ability_entry(action: str, ability_id: str) -> dict | None:
     """按 id 查技能/法术条目（action 取 'skill' / 'spell'）；未知返回 None。
 
     combat 与 session 共用这一入口，避免两处各写一份查表逻辑。
     """
-    if action == "skill":
-        entries = load_skills()
-    elif action == "spell":
-        entries = load_spells()
-    else:
+    meta = ABILITY_ACTIONS.get(action)
+    if meta is None:
         return None
-    for entry in entries:
+    for entry in meta["load"]():
         if entry["id"] == ability_id:
             return entry
     return None

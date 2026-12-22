@@ -45,9 +45,12 @@ class EventResult:
     # event.py 仅校验 position 是 2 个整数列表；越界/阻挡由消费侧判定
     consumed: bool = True                                        # once 事件执行后标记消耗
     # check 事件的检定详情（v1.4 两段式）：
-    #   natural 为 d20 自然值；critical 取 "大成功" / "大失败" / None。
+    #   natural 为 d20 自然值；critical 取 "大成功" / "大失败" / None；
+    #   dc / modifier 供上层拼可核对的检定日志。
     natural: int | None = None
     critical: str | None = None
+    dc: int | None = None
+    modifier: int | None = None
 
 
 class EventEngine:
@@ -131,7 +134,7 @@ class EventEngine:
         elif kind == "trap":
             result = self._run_trap(event_id, title, definition, trigger)
         elif kind == "check":
-            result = self._run_check(event_id, title, definition, trigger)
+            result = self._run_check(event_id, title, definition, trigger, party)
         else:
             raise ValueError(f"未知事件类型：{kind}")
 
@@ -299,11 +302,13 @@ class EventEngine:
         title: str,
         definition: dict,
         trigger: PlayerCharacter | None,
+        party: list[PlayerCharacter],
     ) -> EventResult:
         """剧情检定：d20 + 属性调整 对抗 DC。
 
         v1.4 大成功 / 大失败：自然 20 必成功且分支效果翻倍，自然 1 必失败且
-        分支惩罚翻倍，两者都无视修正。
+        分支惩罚翻倍，两者都无视修正。效果翻倍同时作用于 `target: self` 与
+        `target: all` 两类分支。
         """
         dc = definition.get("dc", 10)
         attr = definition.get("attribute", "attack")
@@ -329,13 +334,19 @@ class EventEngine:
 
         heal: dict[int, int] = {}
         dmg: dict[int, int] = {}
-        target = branch.get("target", "self")
+        target_scope = branch.get("target", "self")
+        if target_scope == "all":
+            targets = list(party)
+        elif trigger is not None:
+            targets = [trigger]
+        else:
+            targets = []
 
-        if trigger is not None and target == "self":
+        for member in targets:
             if "heal" in branch:
-                heal[trigger.seat] = branch["heal"] * multiplier
+                heal[member.seat] = branch["heal"] * multiplier
             if "damage" in branch:
-                dmg[trigger.seat] = branch["damage"] * multiplier
+                dmg[member.seat] = branch["damage"] * multiplier
 
         return EventResult(
             event_id=event_id,
@@ -347,6 +358,8 @@ class EventEngine:
             consumed=self._default_once(definition),
             natural=natural,
             critical=critical,
+            dc=dc,
+            modifier=mod,
         )
 
     # ---- 便捷查询 ----

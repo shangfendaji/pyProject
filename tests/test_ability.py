@@ -11,6 +11,7 @@ import pytest
 from game.board import Cell
 from game.character import PlayerCharacter
 from game.combat import CombatError, CombatResolver
+from game.event import EventResult
 from game.session import EnemyState, GameSession, SessionError
 
 
@@ -94,6 +95,35 @@ class TestTurnResourceRegen:
         assert warrior().stamina_regen() == 5   # 16//4+1
         assert mage().stamina_regen() == 3      # 10//4+1
         assert warrior().mana_regen() == 1
+
+    def test_entering_combat_does_not_restore_again(self):
+        """进战斗是同一回合的延续，不能再触发一次资源恢复。"""
+        cells = make_cells()
+        cells[(0, 0)] = Cell(event_id="ambush")
+        p = warrior()
+        game = GameSession(
+            chapter_id="chapter1", cells=cells, players=[p],
+            event_engine=_CombatStub(), resolver=CombatResolver(rng=FixedRng()),
+        )
+        p.stamina = 3   # 模拟本回合已消耗
+        p.mana = 2
+
+        game.step({"type": "action", "action": "investigate"})
+
+        assert game.phase == "战斗阶段"
+        assert p.stamina == 3   # 若误调 _start_turn 会变成 8
+        assert p.mana == 2
+
+    def test_combat_victory_does_not_restore_again(self):
+        """战斗胜利回探索时只重置移动力，不重复恢复资源。"""
+        game, player = _combat_session(rng_values=(18, 6))  # 18 命中、1d8=6
+        player.stamina = 3
+
+        game.step({"type": "action", "action": "skill",
+                   "skill_id": "power_strike", "target": 0})
+
+        assert game.phase == "探索阶段"
+        assert player.stamina == 0   # 3 - 消耗3；若重复恢复会回 5
 
 
 # ---------------------------------------------------------------------------
@@ -211,12 +241,13 @@ class TestAbilityHeal:
         # 体质12 → 调整 +1：5+1=6
         assert actor.hp == 16
 
-    def test_heal_full_hp_has_no_effect_but_still_costs(self):
+    def test_heal_full_hp_costs_nothing(self):
+        """目标满血属于无效施放：既不掷骰也不消耗体力。"""
         actor = warrior()
         actor.hp = actor.max_hp
         resolver = CombatResolver(rng=FixedRng())   # 不应掷骰
         resolver.resolve("skill", actor, actor, "second_wind")
-        assert actor.stamina == 22 - 2
+        assert actor.stamina == 22
 
 
 # ---------------------------------------------------------------------------
@@ -224,37 +255,34 @@ class TestAbilityHeal:
 # ---------------------------------------------------------------------------
 
 
-def _combat_session(enemy_names=("杂兵",)):
+class _CombatStub:
+    """只产出一次战斗事件的事件引擎替身。"""
+
+    events = {}
+
+    def __init__(self, enemy_names=("杂兵",)):
+        self.enemy_names = list(enemy_names)
+
+    def run(self, event_id, *, trigger=None, party=None, consumed=None):
+        return EventResult(
+            event_id=event_id,
+            title="伏击",
+            kind="combat",
+            spawn_request={"enemies": list(self.enemy_names)},
+        )
+
+
+def _combat_session(enemy_names=("杂兵",), player=None, rng_values=(12, 4)):
     """构造一个已进入战斗、seat 1 战士行动的会话。"""
-
-    class _Engine:
-        def __init__(self):
-            self.events = {}
-
     cells = make_cells()
     cells[(0, 0)] = Cell(event_id="ambush")
-
-    class _TwoPhaseStub:
-        events = {}
-
-        def run(self, event_id, *, trigger=None, party=None, consumed=None):
-            from game.event import EventResult
-
-            return EventResult(
-                event_id=event_id,
-                title="伏击",
-                kind="combat",
-                spawn_request={"enemies": list(enemy_names)},
-            )
-
-    player = warrior()
-    resolver = CombatResolver(rng=FixedRng(12, 4))
+    player = player or warrior()
     game = GameSession(
         chapter_id="chapter1",
         cells=cells,
         players=[player],
-        event_engine=_TwoPhaseStub(),
-        resolver=resolver,
+        event_engine=_CombatStub(enemy_names),
+        resolver=CombatResolver(rng=FixedRng(*rng_values)),
     )
     game.step({"type": "action", "action": "investigate"})
     assert game.phase == "战斗阶段"
@@ -275,27 +303,8 @@ class TestSessionAbilityActions:
         assert game.acted is True
 
     def test_spell_in_combat_spends_mana(self):
-        cells = make_cells()
-        cells[(0, 0)] = Cell(event_id="ambush")
-
-        class _Stub:
-            events = {}
-
-            def run(self, event_id, *, trigger=None, party=None, consumed=None):
-                from game.event import EventResult
-
-                return EventResult(
-                    event_id=event_id, title="伏击", kind="combat",
-                    spawn_request={"enemies": ["杂兵"]},
-                )
-
         caster = mage(seat=1)
-        game = GameSession(
-            chapter_id="chapter1", cells=cells, players=[caster],
-            event_engine=_Stub(), resolver=CombatResolver(rng=FixedRng(18, 6)),
-        )
-        game.step({"type": "action", "action": "investigate"})
-
+        game, _ = _combat_session(player=caster, rng_values=(18, 6))
         game.step({"type": "action", "action": "spell",
                    "spell_id": "fire_bolt", "target": 0})
         assert caster.mana == 34 - 2
@@ -335,6 +344,7 @@ class TestSessionAbilityActions:
             chapter_id="c", cells=make_cells(), players=[p],
             resolver=CombatResolver(rng=FixedRng()),
         )
+        p.hp = 10       # 非满血，否则治疗会走「无效不消耗」分支
         p.stamina = 0   # 构造时已恢复过一次，这里手动清零
         with pytest.raises(SessionError, match="体力不足"):
             game.step({"type": "action", "action": "skill",
