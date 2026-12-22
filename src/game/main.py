@@ -385,9 +385,7 @@ class RemoteController:
             return
         if intent.get("type") == "ui":
             # 纯界面动作（如展开信息卡）只在本地生效，不发给 Host。
-            if intent.get("action") == "toggle_card":
-                with self._lock:
-                    _toggle_expanded_card(self.expanded_cards, intent.get("seat"))
+            self._handle_ui_intent(intent)
             return
         try:
             # 大厅的 ready / start 是顶层消息（走 send_ready / send_start），
@@ -402,6 +400,12 @@ class RemoteController:
         except ClientError as exc:
             with self._lock:
                 self.notice = f"发送失败：{exc}"
+
+    def _handle_ui_intent(self, intent):
+        """纯界面动作（展开收起信息卡）：只改本地状态，不进状态机。"""
+        if intent.get("action") == "toggle_card":
+            with self._lock:
+                _toggle_expanded_card(self.expanded_cards, intent.get("seat"))
 
     def poll(self):
         """广播由 on_broadcast / on_disconnect 回调写入，无需轮询。"""

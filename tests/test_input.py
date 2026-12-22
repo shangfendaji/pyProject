@@ -112,7 +112,7 @@ def test_click_teammate_heal_or_revive_but_not_current_player():
 
     def click_player_row(index):
         return input_module.handle_click(
-            panel_row_center(render.player_row_rect(index, layout)),
+            panel_row_center(render.player_card_rect(index, layout)),
             view,
             chapter_map,
             layout=layout,
@@ -220,7 +220,7 @@ def test_fifth_enemy_does_not_steal_team_row_click():
         "log": [],
     }
     layout = render.layout_for_view(chapter_map, view)
-    player_row = render.player_row_rect(1, layout)
+    player_row = render.player_card_rect(1, layout)
     click = (player_row[0] + 80, player_row[1] + player_row[3] // 2)
 
     assert input_module.handle_click(click, view, chapter_map, layout=layout) == {
@@ -360,7 +360,7 @@ def test_combat_attack_and_heal_intents_work_with_real_session():
     assert game_session.enemies[0].hp <= 8
     game_session.step({"type": "end_turn"})
 
-    player_row = render.player_row_rect(0, layout)
+    player_row = render.player_card_rect(0, layout)
     heal = input_module.handle_click(
         (player_row[0] + 80, player_row[1] + player_row[3] // 2),
         game_session.snapshot(),
@@ -656,7 +656,7 @@ def test_evacuated_player_does_not_block_bfs_and_is_not_a_heal_target():
     assert intent["path"][-1] == [2, 1]
 
     # 已撤离玩家不能被选为治疗 / 复活目标。
-    row2 = render.player_row_rect(1, layout)
+    row2 = render.player_card_rect(1, layout)
     assert (
         input_module.handle_click(
             (row2[0] + 80, row2[1] + row2[3] // 2),

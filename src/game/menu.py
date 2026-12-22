@@ -30,7 +30,8 @@ CONFIRM_Y = 430
 CONFIRM_W = 160
 CONFIRM_H = 44
 
-# 旧模块级颜色常量：默认主题的别名（实际绘制读 ``active_theme()``）。
+# 旧模块级颜色常量：仅供兼容，新代码勿引用（绘制请用 active_theme()）。
+# 这些是默认主题的快照值，切主题后不会跟着变。
 BACKGROUND = DEFAULT_THEME.background
 TEXT_COLOR = DEFAULT_THEME.text
 MUTED = DEFAULT_THEME.muted

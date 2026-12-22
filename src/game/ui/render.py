@@ -24,7 +24,9 @@ from game.ui.theme import (
     use_theme,
 )
 
-# 旧模块级颜色常量：默认主题的别名，便于外部引用与既有测试。
+# 旧模块级颜色常量：仅供兼容既有测试/外部引用（默认主题的快照值）。
+# 新代码请勿引用——绘制一律用 ``active_theme().xxx``，否则切主题后不会变色。
+# 也正因如此，本文件内的绘制函数全部走 active_theme()，没有地方读这些别名。
 BACKGROUND = DEFAULT_THEME.background
 TILE_COLORS = DEFAULT_THEME.tile_colors
 TILE_OUTLINE = DEFAULT_THEME.tile_outline
@@ -509,11 +511,6 @@ def player_card_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
     )
 
 
-def player_row_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
-    """旧「队伍行」入口的兼容别名：现在就是第 index 张信息卡。"""
-    return player_card_rect(index, layout)
-
-
 def player_card_toggle_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
     """卡片右下角「▸ 属性 / ▾ 属性」的点击矩形。"""
     x, y, w, h = player_card_rect(index, layout)
@@ -813,11 +810,6 @@ def lobby_card_rect(index: int, layout: LobbyLayout) -> tuple[int, int, int, int
     if index < len(layout.cards):
         return layout.cards[index]
     return (0, 0, 0, 0)
-
-
-def lobby_row_rect(index: int, layout: LobbyLayout) -> tuple[int, int, int, int]:
-    """旧行式大厅入口的兼容别名：现在就是第 index 张竖卡。"""
-    return lobby_card_rect(index, layout)
 
 
 def lobby_seat_text(seat, player=None, your_seat=None):
