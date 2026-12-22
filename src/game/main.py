@@ -34,6 +34,7 @@ from game.event import EventEngine
 from game.lobby import HOST_SEAT
 from game.net.client import Client, ClientError
 from game.net.server import ERROR, GAME_OVER, LOBBY, STARTED, Server
+from game.save import SaveManager
 from game.session import (
     PHASE_COMBAT,
     PHASE_OVER,
@@ -750,6 +751,7 @@ def launch_action(action, chapter=DEFAULT_CHAPTER, *, error_sink=None):
             player_count=action.players,
             console=False,
             error_sink=error_sink,
+            load_save=action.load_save,
         )
         return 0 if joined else 1
     if action.kind == menu_module.ACTION_JOIN:
@@ -804,10 +806,18 @@ def host_game(
     write=None,
     console=True,
     error_sink=None,
+    load_save=False,
+    save_manager=None,
 ):
-    """开房：本机运行权威服务器，再以客户端身份加入自己的房间。"""
+    """开房：本机运行权威服务器，再以客户端身份加入自己的房间。
+
+    ``load_save``：读档房——开局时按玩家名称从存档恢复角色（#72）；
+    ``save_manager`` 可注入，默认用 ``SaveManager()`` 读写 ``data/saves``。
+    """
     chapter_map = board.load_map(chapter)
     session = build_local_session(chapter, player_count, chapter_map=chapter_map)
+    if load_save and save_manager is None:
+        save_manager = SaveManager()
     try:
         server = Server(
             session,
@@ -815,6 +825,8 @@ def host_game(
             port=port,
             require_start=True,
             reserve_host=True,
+            load_save=load_save,
+            save_manager=save_manager,
         ).start()
     except OSError as exc:
         message = f"无法在端口 {port} 开房：{exc}"

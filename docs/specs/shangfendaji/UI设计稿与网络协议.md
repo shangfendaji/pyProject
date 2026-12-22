@@ -90,6 +90,106 @@
 - 准备阶段不写入角色：`Lobby.view()` 形状不变；等待房间若要展示名称，另开票把
   「seat → name」加进 `lobby` 广播。
 
+## 3.4 网络协议字段（事件弹窗三态）
+
+弹窗状态由 Host（服务器）持有，客户端只渲染、不掷骰不结算。两段式结算本身
+（确认后掷骰、大成功/大失败）归谢诗祺的票；这里只定消息与流转：
+`event_prompt` → 触发者 `event_confirm` → Host 掷骰 → `event_result` →
+全体 `event_ack` → `event_close`。
+
+服务器 → 全体，描述态：
+
+```json
+{
+  "type": "event_prompt",
+  "event_id": "E_003",
+  "title": "古老石碑",
+  "description": "石碑上刻着难辨的符文……",
+  "branches": [
+    {"key": "critical_success", "label": "大成功", "text": "必然成功，效果翻倍"},
+    {"key": "success", "label": "成功", "text": "……"},
+    {"key": "failure", "label": "失败", "text": "……"},
+    {"key": "critical_failure", "label": "大失败", "text": "必然失败，惩罚翻倍"}
+  ],
+  "trigger_seat": 2
+}
+```
+
+- `branches` 固定四行（大成功 / 成功 / 失败 / 大失败），`text` 是结果表里的纯文本；
+  描述弹窗用它列出全部分支。
+- `trigger_seat`：可点「确定（掷骰）」的座位，其余玩家只可查看。
+
+客户端 → 服务器：
+
+```json
+{"type": "event_confirm", "event_id": "E_003"}
+```
+
+只有 `trigger_seat` 能发；`event_id` 可选，带时必须与当前弹窗一致。Host 校验通过后
+先广播同一条 `event_confirm`（全体看到「触发者已确定掷骰」），再用注入的结算回调
+掷骰并广播结果。
+
+服务器 → 全体，结果态：
+
+```json
+{
+  "type": "event_result",
+  "event_id": "E_003",
+  "title": "古老石碑",
+  "trigger_seat": 2,
+  "roll": {"die": "d20", "value": 15, "modifier": 2, "total": 17, "dc": 12},
+  "success": true,
+  "outcome": "success",
+  "outcome_label": "成功",
+  "text": "你读懂了符文……"
+}
+```
+
+- `roll.value` 是骰面（自然 1–20），`modifier` 是属性调整，`total = value + modifier`；
+  大成功 / 大失败看 `value` 是否 20 / 1，`success`、`outcome` 与 `outcome_label` 由
+  结算方给出，客户端不自行判定。
+- `roll` 允许为 `null`（无判定的纯叙事事件）。
+
+客户端 → 服务器（结果弹窗底部「确定」）：
+
+```json
+{"type": "event_ack", "event_id": "E_003"}
+```
+
+每人一次，重复 ack 幂等；`event_id` 可选，带时必须一致。
+
+服务器 → 全体，关闭：
+
+```json
+{"type": "event_close", "event_id": "E_003", "acked": [1, 2]}
+```
+
+结果产生时在场的 seat 全部 ack 后广播并清除弹窗，回合继续；结果态下某 seat 掉线
+则从待确认集合移除，剩余在场 seat 都确认后立即关闭。描述态下触发者掉线时直接
+广播 `event_close`（`acked` 为空），避免弹窗卡在无法推进的中间态。
+
+拒绝情形（只回出错连接，弹窗状态不变）：没有弹窗时 confirm / ack →
+「当前没有事件弹窗」；非触发者 confirm →「只有触发者可以掷骰」；结果未产生时
+ack →「事件结果尚未产生」；`event_id` 与当前弹窗不符 →「事件不匹配」；重复打开
+弹窗是 Host 内部接口错误（`PopupError`），不出现在协议里。
+
+## 3.5 网络协议字段（读档 / 新开入口）
+
+创建房间页提供「新开游戏 / 加载存档」二选一（默认新开）。模式在开房时定，
+不需要客户端 → 服务器的新消息：玩家名称已经在入房 `hello` 里。
+
+- 服务器 → 全体 `lobby` 广播新增字段 `"mode": "new" | "load"`，等待房间据此展示
+  当前是读档房还是新开局；欢迎快照里的 `lobby` 同样带 `mode`。
+- 欢迎快照新增 `"has_save": true | false`：本连接名称在存档中是否存在（只有读档房
+  会查存档；新开房、没报名称、名称未命中时都是 `false`）。角色创建界面据此决定
+  「跳过创建、直接恢复」还是「走创建」。
+- 开局 `start` 成功后（写回名称之后、`started` 广播之前），读档房按大厅的
+  「seat → name」逐一调用 `SaveManager.find_by_name(name)`：命中则用存档角色替换
+  该 seat 的角色，未命中保留新角色（新名新建）；没有名称的 seat 不查存档。
+- 恢复范围只到**角色构筑**（职业 / 六大属性 / 武器 / 名称）：旧对局的血量、体力、
+  魔力、位置与撤离状态不适用于新图与新的回合上下文，恢复后的角色按满资源、
+  本图出生点进入新对局；`consumed_events` / `defeated_enemies` 不在本入口恢复。
+
 ## 4. 验收标准
 
 1. 四类 UI 的量化规格齐备（坐标/尺寸/枚举色/交互），详见验收 6–9。
@@ -110,4 +210,3 @@
 ## 6. 不确定项
 
 - 配色枚举的具体主题数量与命名，出稿时定。
-- 事件弹窗三态消息的确切字段名，与谢诗祺的两段式接口对齐后定。

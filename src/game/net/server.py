@@ -25,7 +25,8 @@ import socket
 import threading
 
 from game.lobby import HOST_SEAT, MAX_PLAYERS, MIN_PLAYERS, Lobby, LobbyError
-from game.net import protocol
+from game.net import event_popup, protocol
+from game.save import SaveManager
 from game.session import SessionError
 
 DEFAULT_MAX_CLIENTS = 4
@@ -41,6 +42,10 @@ CLAIM_HOST = "claim_host"
 LOBBY = "lobby"
 STARTED = "started"
 GAME_OVER = "game_over"
+
+# 房间模式（v1.4 读档入口）：new=新开游戏，load=按玩家名称从存档恢复角色。
+MODE_NEW = "new"
+MODE_LOAD = "load"
 
 _RECV_SIZE = 4096
 # 玩家名称上限：名称是存档检索键（按名恢复角色），超长直接拒绝而不静默截断。
@@ -60,6 +65,8 @@ class Server:
         require_start=False,
         reserve_host=False,
         host_token=None,
+        load_save=False,
+        save_manager=None,
     ):
         if max_clients < 1:
             raise ValueError("max_clients 至少为 1")
@@ -67,6 +74,9 @@ class Server:
         self.host = host
         self.port = port
         self.max_clients = max_clients
+        # load_save：读档房——开局前按玩家名称从存档找回角色（#72）。
+        self.load_save = bool(load_save)
+        self.save_manager = save_manager
         # require_start：开局前拒绝对局意图（正式房间由 host_game 打开）。
         # 单人调试房没有准备阶段，自动关闭门禁。
         players = list(getattr(session, "players", []))
@@ -87,9 +97,15 @@ class Server:
         self._accept_thread = None
         self._clients = []
         self._closed = threading.Event()
-        # _state_lock 保护 _clients；_turn_lock 串行化状态机结算，避免并发意图交错。
+        # 三把锁互不嵌套争用：_state_lock 保护 _clients/大厅，_turn_lock 串行化状态机
+        # 结算，_event_lock 保护事件弹窗。需要同时持有时按 _turn_lock → _state_lock →
+        # _event_lock 的顺序；事件处理器先取 _state_lock 快照座位，再取 _event_lock。
         self._state_lock = threading.Lock()
         self._turn_lock = threading.Lock()
+        # 事件弹窗：_event_settle 是 Host 掷骰的结算回调。
+        self._event_lock = threading.Lock()
+        self.event_popup = event_popup.EventPopup()
+        self._event_settle = None
 
     # ---- 生命周期 ----
 
@@ -270,6 +286,12 @@ class Server:
         if kind == START:
             self._handle_start(conn)
             return
+        if kind == event_popup.EVENT_CONFIRM:
+            self._handle_event_confirm(conn, message)
+            return
+        if kind == event_popup.EVENT_ACK:
+            self._handle_event_ack(conn, message)
+            return
         if kind != INTENT:
             self._send(
                 conn,
@@ -336,6 +358,9 @@ class Server:
                     else:
                         # 开局后、started 广播前把入房名称写回角色，快照即带新名字。
                         self._apply_seat_names(seats)
+            if error is None and self.load_save:
+                # 读档房：按名恢复角色也放在 _turn_lock 内，广播前完成替换。
+                self._restore_characters(seats)
         if error is not None:
             self._send(conn, {"type": ERROR, "message": error})
             return
@@ -359,11 +384,148 @@ class Server:
                     player.name = name
                     break
 
-    def _lobby_message(self):
-        """当前大厅状态（座位占用与准备情况），广播给房间内所有客户端。"""
+    @property
+    def room_mode(self):
+        return MODE_LOAD if self.load_save else MODE_NEW
+
+    def _save_manager(self):
+        if self.save_manager is None:
+            self.save_manager = SaveManager()
+        return self.save_manager
+
+    def _restore_characters(self, seats):
+        """读档房：按「seat → name」找回存档角色并替换该 seat 的新角色。
+
+        只恢复角色构筑（职业 / 属性 / 武器 / 名称）：旧对局的血量、体力、魔力、
+        位置与撤离状态不适用于新图与新的回合上下文，恢复后按满资源、本图出生点
+        进入新对局。名称未命中存档的 seat 保留新角色（新名新建）。
+        """
+        manager = self._save_manager()
+        players = list(getattr(self.session, "players", []))
+        for index, player in enumerate(players):
+            seat = getattr(player, "seat", None)
+            if seat not in seats:
+                continue
+            name = self.lobby.name_of(seat)
+            if not name:
+                continue
+            saved = manager.find_by_name(name)
+            if saved is None:
+                continue
+            saved.seat = seat
+            saved.x, saved.y = player.x, player.y
+            saved.evacuated = False
+            saved.down = False
+            saved.hp = saved.max_hp
+            saved.stamina = saved.max_stamina
+            saved.mana = saved.max_mana
+            self.session.players[index] = saved
+            # 会话构造时按新建角色算过首回合移动力，恢复后同步为存档角色的移动力。
+            move_points = getattr(self.session, "move_points", None)
+            if isinstance(move_points, dict):
+                move_points[seat] = saved.move
+
+    def _seat_has_save(self, seat):
+        """本连接名称在存档中是否存在（只有读档房会查存档）。"""
+        if not self.load_save or seat is None:
+            return False
+        name = self.lobby.name_of(seat)
+        if not name:
+            return False
+        return self._save_manager().find_by_name(name) is not None
+
+    def _lobby_view(self):
+        """大厅视图 + 房间模式：读档房让等待房间/角色创建知道是否恢复角色。"""
         with self._state_lock:
             view = self.lobby.view()
-        return {"type": LOBBY, **view}
+        view["mode"] = self.room_mode
+        return view
+
+    def _lobby_message(self):
+        """当前大厅状态（座位占用、准备情况与房间模式），广播给房间内所有客户端。"""
+        return {"type": LOBBY, **self._lobby_view()}
+
+    # ---- 事件弹窗（两段式） ----
+
+    def open_event_prompt(
+        self,
+        event_id,
+        *,
+        title="",
+        description="",
+        branches=None,
+        trigger_seat=None,
+        settle=None,
+    ):
+        """由 Host 侧在事件触发时打开描述弹窗并广播 ``event_prompt``。
+
+        settle: 触发者确认后由 Host 掷骰的结算回调，返回结果字段
+        （``text`` / ``roll`` / ``success`` / ``outcome`` / ``outcome_label``）。
+        谢诗祺的两段式结算落地后只替换这个回调，消息与状态机不变。
+        """
+        with self._event_lock:
+            message = self.event_popup.open(
+                event_id,
+                title=title,
+                description=description,
+                branches=branches,
+                trigger_seat=trigger_seat,
+            )
+            self._event_settle = settle
+        self.broadcast(message)
+        return message
+
+    def _handle_event_confirm(self, conn, message):
+        """触发者确定掷骰：校验座位 → Host 结算 → 广播 ``event_result``。"""
+        with self._state_lock:
+            seat = self.lobby.seat_of(conn)
+            seats = self.lobby.occupied_seats
+        if seat is None:
+            self._send(conn, {"type": ERROR, "message": "未加入房间"})
+            return
+        error = None
+        confirmed = None
+        result_message = None
+        with self._event_lock:
+            try:
+                confirmed = self.event_popup.confirm(seat, message.get("event_id"))
+                if not callable(self._event_settle):
+                    raise event_popup.PopupError("事件结算未接入")
+                try:
+                    payload = self._event_settle()
+                except SessionError as exc:  # 结算失败不改弹窗状态，触发者重试即可
+                    error = f"事件结算失败：{exc}"
+                else:
+                    result_message = self.event_popup.set_result(payload, seats)
+            except event_popup.PopupError as exc:
+                error = str(exc)
+        if error is not None:
+            self._send(conn, {"type": ERROR, "message": error})
+            return
+        self.broadcast(confirmed)
+        self.broadcast(result_message)
+
+    def _handle_event_ack(self, conn, message):
+        """结果弹窗「确定」：全员确认后广播 ``event_close`` 并清除弹窗。"""
+        with self._state_lock:
+            seat = self.lobby.seat_of(conn)
+        if seat is None:
+            self._send(conn, {"type": ERROR, "message": "未加入房间"})
+            return
+        error = None
+        closed = None
+        with self._event_lock:
+            try:
+                if self.event_popup.ack(seat, message.get("event_id")):
+                    closed = self.event_popup.close_message()
+                    self.event_popup.clear()
+            except event_popup.PopupError as exc:
+                error = str(exc)
+        if error is not None:
+            self._send(conn, {"type": ERROR, "message": error})
+            return
+        if closed is not None:
+            self.broadcast(closed)
 
     # ---- 发送 ----
 
@@ -378,7 +540,9 @@ class Server:
         message = dict(snapshot())
         if seat is not None:
             message["your_seat"] = seat
-        message["lobby"] = self.lobby.view()
+        message["lobby"] = self._lobby_view()
+        # 读档房：告诉本连接它的名称能否从存档恢复，决定是否跳过角色创建。
+        message["has_save"] = self._seat_has_save(seat)
         with self._turn_lock:
             self._send(conn, message)
 
@@ -415,6 +579,7 @@ class Server:
     def _drop(self, conn):
         host_left = False
         changed = False
+        seat = None
         with self._state_lock:
             if conn not in self._clients:
                 return
@@ -423,10 +588,17 @@ class Server:
             changed = seat is not None
             host_left = seat == HOST_SEAT
         self._close_socket(conn)
+        # 掉线者不再参与弹窗确认：触发者离开直接关闭，结果态下少一个人等。
+        event_closed = None
+        if seat is not None:
+            with self._event_lock:
+                event_closed = self.event_popup.drop_seat(seat)
         if host_left:
             self.broadcast({"type": GAME_OVER, "message": "Host 已离开，本局结束"})
         elif changed:
             self.broadcast(self._lobby_message())
+        if event_closed is not None:
+            self.broadcast(event_closed)
 
     @staticmethod
     def _close_socket(conn):
