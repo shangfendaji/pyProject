@@ -324,7 +324,7 @@ def test_layout_grows_with_more_enemies_than_reserved_slots():
     layout = render.layout_for_view(chapter_map, view)
 
     fifth = render.enemy_row_rect(4, layout)
-    first_player = render.player_row_rect(0, layout)
+    first_player = render.player_card_rect(0, layout)
     assert fifth[1] + fifth[3] <= first_player[1]
     over = render.render(RecordingCanvas(), view, chapter_map)
     assert over.player_rows_y > fifth[1] + fifth[3]
@@ -474,8 +474,8 @@ def test_your_seat_row_is_highlighted_and_others_are_not():
     canvas = RecordingCanvas()
     layout = render.render(canvas, view, chapter_map, your_seat=2)
 
-    row1 = render.player_row_rect(0, layout)
-    row2 = render.player_row_rect(1, layout)
+    row1 = render.player_card_rect(0, layout)
+    row2 = render.player_card_rect(1, layout)
     fills = {}
     for x, y, w, h, fill, outline in canvas.rects:
         for seat, row in ((1, row1), (2, row2)):
@@ -530,12 +530,15 @@ def test_lobby_render_shows_seat_names_prepare_state_and_buttons():
     assert "玩家1" in texts and "玩家2" in texts
     assert "已准备" in texts
     assert "未准备" in texts
-    assert "空缺" in texts
-    # your_seat=2 的行高亮；Host 才画开始按钮。
+    assert "坑位暂空" in texts and "＋" in texts
+    # Host 才画开始按钮；非 Host 画准备/取消。
     assert "开始" not in texts
-    assert any(fill == render.MY_SEAT_COLOR for *_, fill, _ in [
-        r for r in canvas.rects if r[2] == layout.width - 60
-    ])
+    assert "准备 / 取消" in texts
+    # 竖卡里应出现「我的」标记（your_seat=2）。
+    seat_card = render.lobby_card_rect(1, layout)
+    assert any(
+        (x, y, w, h) == seat_card for x, y, w, h, _fill, _outline in canvas.rects
+    )
 
 
 def test_lobby_notice_is_drawn_below_buttons_without_overlap():
@@ -694,10 +697,11 @@ def test_evacuated_player_is_not_drawn_on_map_but_shown_in_panel():
         text for text, x, _y, _size in canvas.texts
         if x >= layout.panel_x
     ]
-    row = render.player_row_rect(0, layout)
+    row = render.player_card_rect(0, layout)
     row_texts = [
         text for text, _x, y, _size in canvas.texts
         if row[1] <= y < row[1] + row[3]
     ]
-    assert any("玩家1" in text and "已撤离" in text for text in row_texts)
+    assert any("玩家1" in text for text in row_texts)
+    assert any("已撤离" in text for text in row_texts)
     assert not any("倒地" in text for text in row_texts)

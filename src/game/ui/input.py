@@ -227,6 +227,15 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
             return {"type": "over", "action": "quit"}
         return None
 
+    # 信息卡「▸ 属性」展开/收起：纯界面状态，任何玩家任何回合都能点。
+    for index, player in enumerate(view.get("players", [])):
+        if _inside(render.player_card_toggle_rect(index, layout), x, y):
+            return {
+                "type": "ui",
+                "action": "toggle_card",
+                "seat": player.get("seat"),
+            }
+
     # 战斗/探索阶段：非当前座位玩家点地图不产生意图
     if your_seat is not None and view.get("current_seat") != your_seat:
         return None
@@ -241,9 +250,9 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
     if _inside(layout.end_turn_rect, x, y):
         return {"type": "end_turn"}
 
-    # 队伍面板：点击队友治疗 / 复活
+    # 队伍面板：点卡片（非属性行）治疗 / 复活
     for index, player in enumerate(view.get("players", [])):
-        if _inside(render.player_row_rect(index, layout), x, y):
+        if _inside(render.player_card_rect(index, layout), x, y):
             return _player_action_intent(view, player.get("seat"))
 
     # 敌人面板：[0, len(enemies)) 的行；与地图敌人格同一套可达性判定
@@ -372,6 +381,8 @@ def handle_lobby_click(position, lobby, *, layout=None, your_seat=None):
     if layout is None:
         layout = render.make_lobby_layout(render.lobby_capacity(lobby))
     x, y = position
+    if _inside(layout.copy_rect, x, y):
+        return {"type": "ui", "action": "copy_room"}
     if _inside(layout.prepare_rect, x, y):
         seat = render.lobby_seat(lobby, your_seat)
         if seat is None:

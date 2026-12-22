@@ -1037,4 +1037,14 @@ class GameSession:
             "downed": player.down,
             "evacuated": player.evacuated,
             "range": int(player.weapon_range),
+            # v1.4 右信息卡：六大属性与派生值（AC/移动/命中/伤害）；
+            # 体力/魔力字段由 #81 在上面给出，不重复写。
+            "attributes": dict(player.attributes),
+            "ac": player.ac,
+            "move": player.move,
+            "attack": player.attack,
+            "strength": player.strength,
+            "hit_bonus": player.hit_bonus,
+            "damage_dice": player.damage_dice,
+            "weapon_name": player.weapon_name,
         }

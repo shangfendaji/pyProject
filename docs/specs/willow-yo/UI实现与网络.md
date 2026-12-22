@@ -37,7 +37,10 @@
 
 - 依赖：`game.ui.render` / `game.ui.input`、`game.net`、`game.character`、`game.save`、队长 UI 稿。
 - 对外接口：扩展 `render` / `input` 支持四类界面；网络层名称与事件弹窗广播。
+- 状态机快照（v1.4）：`session._player_view` 在原有字段后追加 `attributes`（六大属性）与 `ac` / `move` / `attack` / `strength` / `hit_bonus` / `damage_dice` / `stamina` / `max_stamina` / `mana` / `max_mana`，供右侧信息卡直接读取（与 #74 的角色模型对齐；命中=力量调整值+武器加成、伤害=伤害骰+力量调整值）。
+- 配色枚举：`game.ui.theme.Theme` + `THEMES`（`default` / `dark`）+ `active_theme()` / `use_theme(name)`；`render` 与 `menu` 都从 `active_theme()` 取色，切换只改一处。
 
 ## 6. 不确定项
 
-- 依赖队长稿定稿后再动工；配色枚举与协议字段名以队长稿/谢诗祺接口为准。
+- 队长稿已定稿（#73/#77，见 `docs/specs/shangfendaji/UI设计稿与网络协议.md` 3.1/3.2），本 spec 以该稿为准。
+- 事件弹窗三态字段与读档入口字段随 #71/#72 落地后回填；按队长 #75 决定，先做不依赖别块的第一阶段（右侧信息卡 / 等待房间 / 配色枚举 / 竖卡背景 fallback），第二阶段等 #74/#71 后再做。

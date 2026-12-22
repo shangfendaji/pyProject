@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from game import config
+from game.ui.theme import DEFAULT_THEME, active_theme
 
 DEFAULT_PORT = 8765
 
@@ -32,13 +33,15 @@ CONFIRM_Y = 430
 CONFIRM_W = 160
 CONFIRM_H = 44
 
-BACKGROUND = (245, 240, 225)
-TEXT_COLOR = (30, 30, 30)
-MUTED = (110, 110, 110)
-ACCENT = (17, 85, 204)
-SELECTED = (205, 225, 250)
-BUTTON_COLOR = (200, 200, 190)
-DANGER = (170, 40, 40)
+# 旧模块级颜色常量：仅供兼容，新代码勿引用（绘制请用 active_theme()）。
+# 这些是默认主题的快照值，切主题后不会跟着变。
+BACKGROUND = DEFAULT_THEME.background
+TEXT_COLOR = DEFAULT_THEME.text
+MUTED = DEFAULT_THEME.muted
+ACCENT = DEFAULT_THEME.accent
+SELECTED = DEFAULT_THEME.selected
+BUTTON_COLOR = DEFAULT_THEME.button
+DANGER = DEFAULT_THEME.danger
 
 SCREEN_MENU = "menu"
 SCREEN_SINGLE = "single"
@@ -238,38 +241,39 @@ def _options(menu):
 
 def render(canvas, menu):
     """把菜单画到画布上；返回窗口尺寸 (width, height)。"""
-    canvas.clear(BACKGROUND)
+    theme = active_theme()
+    canvas.clear(theme.background)
     canvas.text(
         MARGIN,
         36,
         f"{config.GAME_NAME} v{config.VERSION}",
-        TEXT_COLOR,
+        theme.text,
         size=30,
     )
 
     if menu.screen == SCREEN_MENU:
-        canvas.text(MARGIN, 110, "请选择开局方式（点击按钮）", MUTED, size=18)
+        canvas.text(MARGIN, 110, "请选择开局方式（点击按钮）", theme.muted, size=18)
         for key, label in MENU_BUTTONS:
             x, y, w, h = button_rects()[key]
-            canvas.rect(x, y, w, h, BUTTON_COLOR, TEXT_COLOR)
-            canvas.text(x + 130, y + 12, label, TEXT_COLOR, size=22)
+            canvas.rect(x, y, w, h, theme.button, theme.text)
+            canvas.text(x + 130, y + 12, label, theme.text, size=22)
         # 开局失败后重开菜单时，把上一轮的错误留在首页底部。
         if menu.error:
-            _draw_error(canvas, menu.error)
+            _draw_error(canvas, menu.error, theme)
         return WIDTH, HEIGHT
 
-    canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], TEXT_COLOR, size=24)
+    canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], theme.text, size=24)
     if menu.screen == SCREEN_JOIN:
         shown = menu.address or "（输入 ip[:port]，例如 192.168.1.5:8765）"
-        canvas.text(MARGIN, 150, f"Host 地址：{shown}", TEXT_COLOR, size=18)
-        canvas.text(MARGIN, 180, "回车确认，Esc 返回", MUTED, size=14)
+        canvas.text(MARGIN, 150, f"Host 地址：{shown}", theme.text, size=18)
+        canvas.text(MARGIN, 180, "回车确认，Esc 返回", theme.muted, size=14)
     else:
-        canvas.text(MARGIN, 140, "选择玩家人数：", MUTED, size=16)
+        canvas.text(MARGIN, 140, "选择玩家人数：", theme.muted, size=16)
         for index, (count, label) in enumerate(_options(menu)):
             x, y, w, h = option_rect(index)
-            fill = SELECTED if count == menu.players else BUTTON_COLOR
-            canvas.rect(x, y, w, h, fill, TEXT_COLOR)
-            canvas.text(x + 150, y + 12, label, TEXT_COLOR, size=20)
+            fill = theme.selected if count == menu.players else theme.button
+            canvas.rect(x, y, w, h, fill, theme.text)
+            canvas.text(x + 150, y + 12, label, theme.text, size=20)
 
     if menu.screen == SCREEN_CREATE:
         for load_save, label in MODE_OPTIONS:
@@ -278,23 +282,24 @@ def render(canvas, menu):
             canvas.rect(x, y, w, h, fill, TEXT_COLOR)
             canvas.text(x + 44, y + 10, label, TEXT_COLOR, size=18)
         port = menu.port_text or f"{DEFAULT_PORT}（默认）"
-        canvas.text(MARGIN, 390, f"端口：{port}", TEXT_COLOR, size=18)
+        canvas.text(MARGIN, 390, f"端口：{port}", theme.text, size=18)
 
     x, y, w, h = confirm_rect()
-    canvas.rect(x, y, w, h, ACCENT, None)
-    canvas.text(x + 52, y + 12, "开始", (255, 255, 255), size=18)
+    canvas.rect(x, y, w, h, theme.accent, None)
+    canvas.text(x + 52, y + 12, "开始", theme.on_accent, size=18)
     x, y, w, h = back_rect()
-    canvas.rect(x, y, w, h, BUTTON_COLOR, TEXT_COLOR)
-    canvas.text(x + 52, y + 12, "返回", TEXT_COLOR, size=18)
+    canvas.rect(x, y, w, h, theme.button, theme.text)
+    canvas.text(x + 52, y + 12, "返回", theme.text, size=18)
 
     if menu.error:
-        _draw_error(canvas, menu.error)
+        _draw_error(canvas, menu.error, theme)
     return WIDTH, HEIGHT
 
 
-def _draw_error(canvas, error):
+def _draw_error(canvas, error, theme=None):
     """把错误文本画在窗口底部；首页与参数页共用同一位置与样式。"""
-    canvas.text(MARGIN, HEIGHT - 30, error, DANGER, size=14)
+    color = (theme or active_theme()).danger
+    canvas.text(MARGIN, HEIGHT - 30, error, color, size=14)
 
 
 # ---- 输入（字符串按键，pygame 的名称在入口层映射）----
