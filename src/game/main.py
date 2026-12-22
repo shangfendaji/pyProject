@@ -769,13 +769,17 @@ class RemoteController:
                 self._sync_popup()
 
     def _mark_character_created(self, message):
-        """竖卡切到「已创建」；自己的创建界面随之收起（3.6 的唯一事实源）。"""
+        """竖卡切到「已创建」并记下玩家选了哪个职业；自己的创建界面随之收起。
+
+        ``role`` 必须一起写回：大厅广播只在加入/准备/掉线时发，创建角色只广播
+        ``character_created``，不补这一笔的话竖卡会一直用建局时的默认职业选立绘。
+        """
         seat = message.get("seat")
         role = message.get("role")
         with self._lock:
             if self.lobby_view is not None:
                 seats = [
-                    {**entry, "created": True}
+                    {**entry, "created": True, "role": role or entry.get("role")}
                     if entry.get("seat") == seat
                     else entry
                     for entry in self.lobby_view.get("seats", [])

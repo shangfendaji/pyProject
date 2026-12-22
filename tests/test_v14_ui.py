@@ -285,16 +285,39 @@ def test_lobby_vertical_card_states():
         if x == card2[0] and w == card2[2] and fill is not None
     }
     assert render.role_background_color("游侠") in ready_fills
-    # 选角后必须画出角色立绘（assets/char_*.png），不能只剩渐变占位。
+    # 已准备用立绘（assets/bg_*.png）铺满竖卡；未准备退回方形角色图。
     drawn_paths = [path for _x, _y, path, _size, _w, _h in canvas.images]
-    assert any(path.endswith("char_ranger.png") for path in drawn_paths)
-    assert render.role_asset_path("战士") in drawn_paths
+    assert render.role_background_path("游侠") in drawn_paths
+    assert render.role_background_path("战士") in drawn_paths
+    assert render.role_asset_path("法师") in drawn_paths
     # Host 竖卡有青色边框。
     card1 = render.lobby_card_rect(0, layout)
     assert any(
         (x, y, w, h) == card1 and outline == theme_module.DEFAULT_THEME.card_outline
         for x, y, w, h, _fill, outline in canvas.rects
     )
+
+
+def test_lobby_card_art_follows_seat_role_not_seat_order():
+    """立绘按大厅座位上的实际职业选，而不是按座位顺序套默认角色。"""
+    lobby = make_lobby(capacity=2, ready=(1,), occupied=(1, 2))
+    lobby["seats"][0]["role"] = "法师"      # seat 1 选了法师
+    lobby["seats"][1]["role"] = "医师"      # seat 2 未准备，选了医师
+    players = [
+        {"seat": 1, "name": "玩家1", "role": "战士"},   # 对局快照仍是默认职业
+        {"seat": 2, "name": "玩家2", "role": "游侠"},
+    ]
+    canvas = RecordingCanvas()
+
+    render.render_lobby(canvas, lobby, players=players, your_seat=1,
+                        room_code="192.168.1.5:8765")
+
+    paths = [path for _x, _y, path, _size, _w, _h in canvas.images]
+    assert render.role_background_path("法师") in paths
+    assert render.role_asset_path("医师") in paths
+    assert render.role_background_path("战士") not in paths
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "法师 · 已准备" in texts
 
 
 def test_lobby_room_code_and_copy_button_click():

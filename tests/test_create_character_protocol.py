@@ -154,8 +154,11 @@ def test_create_character_replaces_seat_and_broadcasts():
         assert player.hp == player.max_hp
         assert player.stamina == player.max_stamina
         assert player.mana == player.max_mana
-        # 竖向竖卡据此显示「已创建」。
-        assert server._lobby_view()["seats"][1]["created"] is True
+        # 竖向竖卡据此显示「已创建」，立绘按实际职业选（seat 1 仍是默认战士）。
+        lobby = server._lobby_view()
+        assert lobby["seats"][1]["created"] is True
+        assert lobby["seats"][1]["role"] == "游侠"
+        assert lobby["seats"][0]["role"] == "战士"
     finally:
         try:
             host.close()
