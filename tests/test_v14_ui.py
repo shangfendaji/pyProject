@@ -320,12 +320,7 @@ def test_lobby_start_button_reads_can_start():
 
 
 # ---- 配色枚举 ----
-
-
-@pytest.fixture(autouse=True)
-def restore_theme():
-    yield
-    theme_module.use_theme("default")
+# 主题还原 fixture 在 tests/conftest.py 里（全测试统一，不依赖本文件）。
 
 
 def _theme_colors(theme):
