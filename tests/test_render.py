@@ -178,6 +178,23 @@ def test_expanded_card_draws_all_six_attributes():
     assert render.player_card_rect(0, layout)[3] == render.PLAYER_CARD_EXPANDED_HEIGHT
 
 
+def test_wrap_text_keeps_english_words_whole():
+    """英文 id 尽量不在中间断开（power_strike 不能被拦腰劈开）。"""
+    lines = render.wrap_text("玩家1 使用技能 power_strike 攻击 射手", 13, 120)
+    assert lines
+    assert any("power_strike" in line for line in lines)
+    for line in lines:
+        assert render._approx_text_width(line, 13) <= 120
+
+
+def test_wrap_text_hard_splits_overlong_token():
+    """无空格超长串仍要按宽度硬切，不能溢出。"""
+    lines = render.wrap_text("power_strike_power_strike_power_strike", 13, 60)
+    assert lines
+    for line in lines:
+        assert render._approx_text_width(line, 13) <= 60
+
+
 def test_make_layout_covers_map_and_panel():
     chapter_map = load_map("chapter1")
     layout = render.make_layout(chapter_map)

@@ -1056,22 +1056,49 @@ def wrap_text(text, size, max_width):
     """按估算宽度折行，返回行列表（空文本返回空列表）。
 
     日志区只有固定几行高，宁可折行多占一行，也不让单行溢出面板。
+    中文逐字折；英文尽量在空格处断，避免把 ``power_strike`` 拦腰劈开。
     """
-    text = str(text)
-    if not text or max_width <= 0:
-        return [text] if text else []
+    lines = _wrap_split(str(text), size, max_width)
+    # 兜底：超长无空格串（纯英文 id）退回按字符硬切，保证不超宽。
+    result = []
+    for line in lines:
+        if max_width <= 0 or _approx_text_width(line, size) <= max_width:
+            result.append(line)
+            continue
+        current = ""
+        for char in line:
+            if current and _approx_text_width(current + char, size) > max_width:
+                result.append(current)
+                current = char
+            else:
+                current += char
+        if current:
+            result.append(current)
+    return result
+
+
+def _wrap_split(text, size, max_width):
+    """先按空格优先断行；无法断词时退回逐字折。"""
+    if not text:
+        return []
+    if max_width <= 0:
+        return [text]
     lines = []
-    current = []
-    used = 0
+    current = ""
     for char in text:
-        width = size if ord(char) > 127 else int(size * 0.55)
-        if current and used + width > max_width:
-            lines.append("".join(current))
-            current, used = [], 0
-        current.append(char)
-        used += width
+        candidate = current + char
+        if current and _approx_text_width(candidate, size) > max_width:
+            cut = current.rfind(" ")
+            if cut > 0 and not char.isspace():
+                lines.append(current[:cut])
+                current = current[cut + 1:] + char
+            else:
+                lines.append(current)
+                current = char
+        else:
+            current = candidate
     if current:
-        lines.append("".join(current))
+        lines.append(current)
     return lines
 
 
