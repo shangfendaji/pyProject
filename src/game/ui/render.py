@@ -1102,6 +1102,28 @@ def _wrap_split(text, size, max_width):
     return lines
 
 
+def _draw_lobby_role_art(canvas, rect, role):
+    """在竖卡上画角色立绘（顶部徽标与底部信息条之间的区域居中）。
+
+    没有素材或画布不支持图片时静默跳过，卡片仍有渐变/暗底兜底。
+    """
+    path = role_asset_path(role) if role else None
+    if not path or not hasattr(canvas, "image"):
+        return
+    x, y, w, h = rect
+    top = y + 44                 # 让开「创建者 / 我」两枚徽标
+    bottom = y + h - 100         # 让开底部名字/职业/状态信息条
+    size = min(w - 24, bottom - top)
+    if size < 32:
+        return
+    canvas.image(
+        x + (w - size) // 2,
+        top + (bottom - top - size) // 2,
+        path,
+        size=size,
+    )
+
+
 def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
     """画一张等待房间竖卡：Host 边框/创建者、已准备职业背景、未准备暗色、空位。"""
     theme = active_theme()
@@ -1142,6 +1164,10 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
             _draw_role_gradient(canvas, (x, y, w, h), role)
     else:
         canvas.rect(x, y, w, h, theme.lobby_unready, theme.tile_outline)
+
+    # 角色立绘：选角后就要能看到。背景图（assets/bg_*.png）只是可选素材，
+    # 立绘（assets/char_*.png）才是玩家真正关心的内容，叠在背景/暗底之上。
+    _draw_lobby_role_art(canvas, (x, y, w, h), role)
 
     # Host 青色边框画在背景之上，任何状态都醒目。
     if host:

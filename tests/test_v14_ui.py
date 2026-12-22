@@ -285,6 +285,10 @@ def test_lobby_vertical_card_states():
         if x == card2[0] and w == card2[2] and fill is not None
     }
     assert render.role_background_color("游侠") in ready_fills
+    # 选角后必须画出角色立绘（assets/char_*.png），不能只剩渐变占位。
+    drawn_paths = [path for _x, _y, path, _size, _w, _h in canvas.images]
+    assert any(path.endswith("char_ranger.png") for path in drawn_paths)
+    assert render.role_asset_path("战士") in drawn_paths
     # Host 竖卡有青色边框。
     card1 = render.lobby_card_rect(0, layout)
     assert any(
