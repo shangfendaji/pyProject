@@ -472,13 +472,14 @@ def test_run_menu_join_flow_accepts_colon_in_address():
     )
 
 
-def test_run_menu_ignores_non_ascii_and_multichar_keys():
+def test_run_menu_ignores_non_ascii_but_accepts_keypad_digits():
+    """非 ASCII 忽略；小键盘数字即使 unicode 是 ``[1]`` 也要能输进地址。"""
     pump = scripted_pump(
         [
             [
                 click_event(menu_module.button_rects()[menu_module.SCREEN_JOIN]),
                 key_event(pygame.K_UNKNOWN, "中"),  # 非 ASCII：忽略
-                key_event(pygame.K_KP1, "[1]"),  # 小键盘键名多字符：忽略
+                key_event(pygame.K_KP1, "[1]"),    # 小键盘：按物理键位兜底成 '1'
                 key_event(pygame.K_1, "1"),
                 key_event(pygame.K_RETURN, "\r"),
             ]
@@ -488,7 +489,7 @@ def test_run_menu_ignores_non_ascii_and_multichar_keys():
     action = main_module.run_menu(pump=pump, frames=10)
 
     assert action == menu_module.MenuAction(
-        menu_module.ACTION_JOIN, host="1", port=menu_module.DEFAULT_PORT
+        menu_module.ACTION_JOIN, host="11", port=menu_module.DEFAULT_PORT
     )
 
 

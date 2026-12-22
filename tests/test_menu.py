@@ -134,6 +134,68 @@ def test_create_flow_types_port_and_reports_invalid_value():
         menu.port_value()
 
 
+def test_join_screen_draws_address_input_box():
+    """加入房间页要把地址画成输入框（带边框 + 占位提示），不是一行裸文本。"""
+    menu = MainMenu()
+    menu.open(SCREEN_JOIN)
+    canvas = RecordingCanvas()
+
+    menu_module.render(canvas, menu)
+
+    assert menu_module.join_input_rect() in canvas.rects
+    assert any("192.168.1.5:8765" in text for text in canvas.texts)
+
+
+def test_join_screen_shows_typed_address_inside_box():
+    menu = MainMenu()
+    menu.open(SCREEN_JOIN)
+    menu.append_char("1")
+    menu.append_char("0")
+    canvas = RecordingCanvas()
+
+    menu_module.render(canvas, menu)
+
+    assert any(text.startswith("10") for text in canvas.texts)
+
+
+def test_join_address_edits_at_caret_not_only_tail():
+    """地址可以在光标处插入/退格，不再只能删末尾。"""
+    menu = MainMenu()
+    menu.open(SCREEN_JOIN)
+    for char in "1925":
+        menu.append_char(char)
+
+    menu.set_address_caret(2)      # 19|25
+    menu.append_char(".")
+    assert menu.address == "19.25"
+    assert menu.address_caret == 3
+
+    menu.backspace()               # 删掉刚插入的 '.'
+    assert menu.address == "1925"
+    assert menu.address_caret == 2
+
+    menu.delete_forward()          # 删光标后的 '2'
+    assert menu.address == "195"
+
+
+def test_join_address_caret_keys_and_click():
+    menu = MainMenu()
+    menu.open(SCREEN_JOIN)
+    for char in "10":
+        menu.append_char(char)
+
+    menu_module.handle_key("left", menu)
+    assert menu.address_caret == 1
+    menu_module.handle_key("home", menu)
+    assert menu.address_caret == 0
+    menu_module.handle_key("end", menu)
+    assert menu.address_caret == 2
+
+    x, y, _w, h = menu_module.join_input_rect()
+    menu_module.handle_click((x + 12, y + h // 2), menu)
+    assert menu.address_caret == 0
+
+
 def test_join_flow_types_address_and_returns_action():
     menu = MainMenu()
     click(menu, menu_module.button_rects()[SCREEN_JOIN])

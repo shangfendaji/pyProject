@@ -125,6 +125,9 @@ class MainMenu:
         # 编辑态光标闪烁开关：由入口每帧按时间翻转，纯模型默认常亮。
         self.caret_on = True
         self.error = ""
+        # 加入房间页地址输入框的光标位置（0..len(address)）；光标之前的字符
+        # 会被退格删掉，所以可以点到/移到中间再改，不必只能从尾巴删。
+        self.address_caret = 0
 
     # ---- 页面切换 ----
 
@@ -138,6 +141,9 @@ class MainMenu:
             self.players = min(max(self.players, 1), 4)
         elif screen == SCREEN_CREATE:
             self.players = min(max(self.players, 2), 4)
+        elif screen == SCREEN_JOIN:
+            # 进页面时光标落在已有地址末尾（继续输入的手感）。
+            self.address_caret = len(self.address)
 
     def back(self):
         self.screen = SCREEN_MENU
@@ -189,7 +195,7 @@ class MainMenu:
         return value
 
     def append_char(self, char):
-        """主菜单页编辑名称、创建房间页输入端口、加入房间页输入地址。"""
+        """名称 / 端口 / 地址输入；加入房间页在光标处插入。"""
         if len(char) != 1:
             return
         if self.screen == SCREEN_MENU:
@@ -199,7 +205,11 @@ class MainMenu:
         if self.screen == SCREEN_CREATE:
             self.port_text = (self.port_text + char)[:5]
         elif self.screen == SCREEN_JOIN:
-            self.address = (self.address + char)[:40]
+            if len(self.address) >= 40:
+                return
+            caret = min(self.address_caret, len(self.address))
+            self.address = self.address[:caret] + char + self.address[caret:]
+            self.address_caret = caret + 1
         else:
             return
         self.error = ""
@@ -213,10 +223,37 @@ class MainMenu:
         if self.screen == SCREEN_CREATE:
             self.port_text = self.port_text[:-1]
         elif self.screen == SCREEN_JOIN:
-            self.address = self.address[:-1]
+            # 删光标前一个字符（不再固定删末尾），这样中间打错也能就地改。
+            caret = min(self.address_caret, len(self.address))
+            if caret == 0:
+                return
+            self.address = self.address[:caret - 1] + self.address[caret:]
+            self.address_caret = caret - 1
         else:
             return
         self.error = ""
+
+    def delete_forward(self):
+        """加入房间页：删光标后一个字符（Delete 键）。"""
+        if self.screen != SCREEN_JOIN:
+            return
+        caret = min(self.address_caret, len(self.address))
+        if caret >= len(self.address):
+            return
+        self.address = self.address[:caret] + self.address[caret + 1:]
+        self.error = ""
+
+    def move_address_caret(self, delta):
+        """加入房间页：左右移动光标（-1 左 / +1 右）。"""
+        if self.screen != SCREEN_JOIN:
+            return
+        self.address_caret = min(max(self.address_caret + delta, 0), len(self.address))
+
+    def set_address_caret(self, position):
+        """加入房间页：把光标放到指定位置（点击输入框 / Home / End）。"""
+        if self.screen != SCREEN_JOIN:
+            return
+        self.address_caret = min(max(int(position), 0), len(self.address))
 
     # ---- 确认 ----
 
@@ -264,6 +301,28 @@ def mode_rects():
 def name_rect():
     """主菜单页「玩家名称」输入行的矩形（创建房间与加入房间共用）。"""
     return (BUTTON_X, NAME_TOP, BUTTON_W, NAME_H)
+
+
+# ---- 加入房间页的地址输入框 ----
+JOIN_INPUT_TOP = 168
+JOIN_INPUT_H = 44
+
+
+def join_input_rect():
+    """加入房间页「Host 地址」输入框：（整行宽，带边框的输入框）。"""
+    return (MARGIN, JOIN_INPUT_TOP, WIDTH - 2 * MARGIN, JOIN_INPUT_H)
+
+
+def caret_index_from_x(text, offset_x, size):
+    """把输入框内的相对 x 换算成光标下标（点击定位光标用，按字宽粗估）。"""
+    if offset_x <= 0:
+        return 0
+    used = 0
+    for index, char in enumerate(text):
+        used += size if ord(char) > 127 else int(size * 0.55)
+        if offset_x < used:
+            return index
+    return len(text)
 
 
 def confirm_rect():
@@ -322,9 +381,25 @@ def render(canvas, menu):
 
     canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], theme.text, size=24)
     if menu.screen == SCREEN_JOIN:
-        shown = menu.address or "（输入 ip[:port]，例如 192.168.1.5:8765）"
-        canvas.text(MARGIN, 150, f"Host 地址：{shown}", theme.text, size=18)
-        canvas.text(MARGIN, 180, "回车确认，Esc 返回", theme.muted, size=14)
+        canvas.text(MARGIN, 132, "Host 地址", theme.text, size=18)
+        x, y, w, h = join_input_rect()
+        # 输入框：空着时显示灰色占位提示；有内容时在光标位置插一条竖线。
+        canvas.rect(x, y, w, h, theme.button, theme.text)
+        if menu.address:
+            caret = min(menu.address_caret, len(menu.address))
+            shown = menu.address
+            if menu.caret_on:
+                shown = f"{shown[:caret]}｜{shown[caret:]}"
+            color = theme.text
+        else:
+            shown = "输入 ip[:port]，例如 192.168.1.5:8765"
+            color = theme.muted
+        canvas.text(x + 12, y + 11, shown, color, size=18)
+        canvas.text(
+            MARGIN, y + h + 10,
+            "回车确认，Esc 返回（←/→ 移动光标，Delete 删后一个）",
+            theme.muted, size=14,
+        )
     else:
         canvas.text(MARGIN, 140, "选择玩家人数：", theme.muted, size=16)
         for index, (count, label) in enumerate(_options(menu)):
@@ -376,6 +451,13 @@ def handle_click(position, menu):
                 return None
         return None
 
+    if menu.screen == SCREEN_JOIN and _inside(join_input_rect(), x, y):
+        # 点输入框：按点击位置定位光标，方便改中间打错的字符。
+        menu.set_address_caret(
+            caret_index_from_x(menu.address, x - join_input_rect()[0] - 12, 18)
+        )
+        menu.error = ""
+        return None
     for index, (count, _) in enumerate(_options(menu)):
         if _inside(option_rect(index), x, y):
             menu.set_players(count)
@@ -414,6 +496,18 @@ def handle_key(key, menu):
         return _confirm(menu)
     if key == "backspace":
         menu.backspace()
+        return None
+    if key == "delete":
+        menu.delete_forward()
+        return None
+    if key in ("left", "right"):
+        menu.move_address_caret(-1 if key == "left" else 1)
+        return None
+    if key == "home":
+        menu.set_address_caret(0)
+        return None
+    if key == "end":
+        menu.set_address_caret(len(menu.address))
         return None
     if len(key) == 1:
         menu.append_char(key)

@@ -23,6 +23,10 @@ DISCONNECT_REASON = "与 Host 的连接已断开，请重开本局"
 
 _RECV_SIZE = 4096
 
+# 建连超时（秒）：目标不可达时不要按系统默认（Windows 约 21 秒）干等，
+# 菜单会在这段时间里完全卡住，玩家只能强杀进程。
+CONNECT_TIMEOUT = 5.0
+
 
 class ClientError(RuntimeError):
     """客户端错误：未连接、重复连接或发送失败。"""
@@ -70,7 +74,9 @@ class Client:
             if self._sock is not None:
                 raise ClientError("客户端已连接")
 
-        sock = socket.create_connection((self.host, self.port))
+        sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+        # 建连超时只用于握手；连上后恢复阻塞读，后台接收线程不该被 5 秒打断。
+        sock.settimeout(None)
 
         with self._lifecycle_lock:
             # 建连期间可能已被 close()，别再挂上一个永远不会被读的连接。
