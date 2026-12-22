@@ -14,6 +14,7 @@ from game import config
 from game import session as session_module
 from game import board as board_module
 from game.combat import in_range_and_sight
+from game.enemy import get_enemy_template
 from game.lobby import HOST_SEAT
 from game.ui import popup as ui_popup
 from game.ui.theme import (
@@ -103,7 +104,7 @@ def role_background_color(role):
 # 面板里固定预留的名额；实际渲染/点击按「至少这么多、按快照数量放大」计算。
 ENEMY_SLOTS = 4
 PLAYER_SLOTS = 4
-ENEMY_ROW_HEIGHT = 26
+ENEMY_ROW_HEIGHT = 52          # v1.4：敌人行带头像 + 两行基础属性，与玩家卡同风格
 PLAYER_ROW_HEIGHT = 38
 PLAYER_CARD_HEIGHT = 70          # v1.4 右侧信息卡：默认收起（spec 约 60–70px）
 PLAYER_CARD_EXPANDED_HEIGHT = 150  # 展开六大属性后
@@ -153,7 +154,7 @@ def make_layout(
     *,
     tile_size=48,
     margin=16,
-    panel_width=300,
+    panel_width=340,
     enemy_rows=ENEMY_SLOTS,
     player_rows=PLAYER_SLOTS,
     card_heights=None,
@@ -536,9 +537,14 @@ def player_card_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
 
 
 def player_card_toggle_rect(index: int, layout: Layout) -> tuple[int, int, int, int]:
-    """卡片右下角「▸ 属性 / ▾ 属性」的点击矩形。"""
-    x, y, w, h = player_card_rect(index, layout)
-    return (x + w - 62, y + h - 22, 58, 18)
+    """卡片右上角「展开属性 / 收起属性」的点击矩形。
+
+    放右上角而不是右下角：折叠卡片只有 70px 高，右下角正是「命中/伤害/
+    体力/魔力」那一行，过去的右下角按钮会把数值压在按钮下面。热区做到
+    72×20，玩家不必精确点到两个字形上。
+    """
+    x, y, w, _h = player_card_rect(index, layout)
+    return (x + w - 76, y + 1, 72, 20)
 
 
 def _draw_avatar(canvas, x, y, size, role):
@@ -632,40 +638,46 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
 
     _draw_avatar(canvas, x + 8, y + 7, 56, player.get("role"))
 
+    # 折叠态只有 70px 高，四行文字都必须按卡片宽度裁剪：
+    # 「展开属性」固定在右上角，名称行给它让位，避免右下角压住数值行。
+    inner_x = x + 70
+    inner_w = w - 70 - 8
+    toggle_w = 84
     name = player.get("name", "")
     prefix = "★ " if mine else ""
     canvas.text(
-        x + 70, y + 4,
-        f"{prefix}{name}（seat {seat}）",
+        inner_x, y + 4,
+        fit_text(f"{prefix}{name}（seat {seat}）", 15, inner_w - toggle_w),
         theme.text,
         size=15,
     )
     badge = f"{player.get('role') or '职业未知'} · Lv{player.get('level', 1)}"
-    canvas.text(x + 70, y + 23, badge, theme.muted, size=11)
+    canvas.text(inner_x, y + 23, badge, theme.muted, size=11)
 
     tags = player_status_tags(
         player, current_seat=current_seat, your_seat=your_seat,
         ready_seats=ready_seats,
     )
     if tags:
-        canvas.text(
-            x + 130, y + 23,
-            "·".join(tags),
-            theme.accent,
-            size=11,
-        )
+        # 标签紧跟在「职业 · Lv」后面，位置按徽标实际宽度算，不再写死偏移。
+        tags_x = inner_x + _approx_text_width(badge, 11) + 8
+        label = fit_text("·".join(tags), 11, x + w - 8 - tags_x)
+        if label:
+            canvas.text(tags_x, y + 23, label, theme.accent, size=11)
 
     stats = player_card_stats(player)
     canvas.text(
-        x + 70, y + 40,
-        f"HP {stats['hp']}  AC {stats['ac']}  移动 {stats['move']}",
+        inner_x, y + 38,
+        fit_text(f"HP {stats['hp']}  AC {stats['ac']}  移动 {stats['move']}",
+                 11, inner_w),
         theme.text,
         size=11,
     )
     canvas.text(
-        x + 70, y + 54,
-        f"命中 {stats['hit']}  伤害 {stats['damage']}"
-        f"  体力 {stats['stamina']}  魔力 {stats['mana']}",
+        inner_x, y + 52,
+        fit_text(f"命中 {stats['hit']}  伤害 {stats['damage']}"
+                 f"  体力 {stats['stamina']}  魔力 {stats['mana']}",
+                 11, inner_w),
         theme.text,
         size=11,
     )
@@ -673,11 +685,11 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
     if expanded:
         attributes = player.get("attributes") or {}
         cell_gap = 4
-        inner_x = x + 8
+        cell_x = x + 8
         cell_w = (w - 16 - 2 * cell_gap) // 3
         for position, attribute in enumerate(ATTRIBUTE_ORDER[:6]):
             col, row = position % 3, position // 3
-            cx = inner_x + col * (cell_w + cell_gap)
+            cx = cell_x + col * (cell_w + cell_gap)
             cy = y + 76 + row * 26
             canvas.rect(cx, cy, cell_w, 22, theme.card_bg, theme.tile_outline)
             canvas.text(
@@ -687,9 +699,83 @@ def _draw_player_card(canvas, player, index, layout, *, expanded=False,
                 size=11,
             )
 
-    toggle = "▾ 属性" if expanded else "▸ 属性"
-    tx, ty, _tw, _th = player_card_toggle_rect(index, layout)
-    canvas.text(tx + 6, ty + 4, toggle, theme.accent, size=11)
+    toggle = "收起属性" if expanded else "展开属性"
+    tx, ty, tw, _th = player_card_toggle_rect(index, layout)
+    canvas.text(
+        tx + tw - _approx_text_width(toggle, 11) - 4,
+        ty + 3,
+        toggle,
+        theme.accent,
+        size=11,
+    )
+
+
+def enemy_card_stats(enemy):
+    """敌人面板要展示的基础属性：AC / 命中 / 伤害骰。
+
+    敌人的数值不在快照里（协议只带 HP），按名字回查 `config.ENEMIES`
+    模板；未知名字返回空字典，界面只显示 HP 与名字。移动力属于 AI 内部
+    决策，玩家不需要看，故不展示。
+    """
+    try:
+        template = get_enemy_template(enemy.get("name", ""))
+    except ValueError:
+        return {}
+    return {
+        "ac": template.get("ac"),
+        "attack": template.get("attack"),
+        "damage": template.get("damage_dice"),
+    }
+
+
+def _draw_enemy_row(canvas, enemy, index, layout):
+    """敌人行：头像占位 + 名字 + HP/AC/移动 + 命中/伤害，风格对齐玩家卡。"""
+    theme = active_theme()
+    row_x, row_y, row_w, row_h = enemy_row_rect(index, layout)
+    down = bool(enemy.get("down"))
+    fill = theme.enemy_row_down if down else theme.enemy_row
+    canvas.rect(row_x, row_y, row_w, row_h, fill, theme.tile_outline)
+
+    # 敌人没有立绘素材：用阵营底色方块 + 名字首字当头像（与角色缺图时一致）。
+    avatar = 34
+    canvas.rect(
+        row_x + 6, row_y + 6, avatar, avatar, enemy_color(enemy), theme.tile_outline
+    )
+    canvas.text(
+        row_x + 6 + avatar // 2 - 7,
+        row_y + 6 + avatar // 2 - 9,
+        (enemy.get("name") or "?")[:1],
+        theme.on_accent,
+        size=16,
+    )
+
+    text_x = row_x + 6 + avatar + 8
+    text_w = row_x + row_w - 6 - text_x
+    boss = "（Boss）" if enemy.get("boss") else ""
+    canvas.text(
+        text_x, row_y + 4,
+        fit_text(f"[{index}] {enemy.get('name', '')}{boss}", 14, text_w),
+        theme.text,
+        size=14,
+    )
+    stats = enemy_card_stats(enemy)
+    state = "倒地" if down else f"HP {enemy.get('hp', 0)}/{enemy.get('max_hp', 0)}"
+    ac = "—" if stats.get("ac") is None else stats["ac"]
+    canvas.text(
+        text_x, row_y + 22,
+        fit_text(f"{state}  AC {ac}", 11, text_w),
+        theme.text,
+        size=11,
+    )
+    attack = stats.get("attack")
+    damage = stats.get("damage") or "—"
+    hit = "—" if attack is None else f"{int(attack):+d}"
+    canvas.text(
+        text_x, row_y + 36,
+        fit_text(f"命中 {hit}  伤害 {damage}", 11, text_w),
+        theme.muted,
+        size=11,
+    )
 
 
 def _draw_panel(canvas, view, layout: Layout, your_seat=None, expanded=None, current_seat=None):
@@ -701,22 +787,7 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None, expanded=None, cur
     canvas.text(layout.panel_x, 16, "战斗面板", theme.text, size=20)
 
     for enemy in view.get("enemies", []):
-        index = enemy.get("index", 0)
-        row_x, row_y, row_w, row_h = enemy_row_rect(index, layout)
-        fill = theme.enemy_row_down if enemy.get("down") else theme.enemy_row
-        canvas.rect(row_x, row_y, row_w, row_h, fill, theme.tile_outline)
-        if enemy.get("down"):
-            state = "倒地"
-        else:
-            state = f"HP {enemy.get('hp', 0)}/{enemy.get('max_hp', 0)}"
-        boss = "（Boss）" if enemy.get("boss") else ""
-        canvas.text(
-            row_x + 6,
-            row_y + 4,
-            f"[{index}] {enemy.get('name', '')}{boss} {state}",
-            theme.text,
-            size=14,
-        )
+        _draw_enemy_row(canvas, enemy, enemy.get("index", 0), layout)
 
     canvas.text(
         layout.panel_x,
@@ -743,13 +814,22 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None, expanded=None, cur
 
     hint = ability_hint(view)
     if hint:
-        canvas.text(layout.panel_x, by + bh + 10, hint, theme.muted, size=12)
+        canvas.text(
+            layout.panel_x, by + bh + 10,
+            fit_text(hint, 12, layout.panel_width - 8),
+            theme.muted, size=12,
+        )
 
-    for offset, entry in enumerate(view.get("log", [])[-LOG_LINES:]):
+    # 日志按面板宽度折行后再取最后 LOG_LINES 行：日志里带技能名与掷骰明细，
+    # 单行常常超过 300px，直接画会溢到窗口外。
+    log_lines = []
+    for entry in view.get("log", []):
+        log_lines.extend(wrap_text(entry, 13, layout.panel_width - 8))
+    for offset, line in enumerate(log_lines[-LOG_LINES:]):
         canvas.text(
             layout.panel_x,
             layout.log_y + offset * LOG_LINE_HEIGHT,
-            str(entry),
+            line,
             theme.muted,
             size=13,
         )
@@ -947,6 +1027,52 @@ def _centered_text_x(rect, text, size):
     """让一行文字在矩形里水平居中（渲染层没有字体度量，用粗估宽度）。"""
     x, _y, w, _h = rect
     return x + (w - _approx_text_width(text, size)) // 2
+
+
+def fit_text(text, size, max_width):
+    """把文本裁到 max_width 内，超出时在结尾补「…」。
+
+    面板是固定宽度，日志/属性行又可能很长（技能名 + 掷骰明细），必须按
+    估算宽度裁剪，否则文字会画到面板外、盖住别的控件。
+    """
+    text = str(text)
+    if max_width <= 0:
+        return ""
+    if _approx_text_width(text, size) <= max_width:
+        return text
+    budget = max_width - _approx_text_width("…", size)
+    used = 0
+    kept = []
+    for char in text:
+        width = size if ord(char) > 127 else int(size * 0.55)
+        if used + width > budget:
+            break
+        kept.append(char)
+        used += width
+    return "".join(kept) + "…"
+
+
+def wrap_text(text, size, max_width):
+    """按估算宽度折行，返回行列表（空文本返回空列表）。
+
+    日志区只有固定几行高，宁可折行多占一行，也不让单行溢出面板。
+    """
+    text = str(text)
+    if not text or max_width <= 0:
+        return [text] if text else []
+    lines = []
+    current = []
+    used = 0
+    for char in text:
+        width = size if ord(char) > 127 else int(size * 0.55)
+        if current and used + width > max_width:
+            lines.append("".join(current))
+            current, used = [], 0
+        current.append(char)
+        used += width
+    if current:
+        lines.append("".join(current))
+    return lines
 
 
 def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):

@@ -101,7 +101,7 @@ def test_player_card_collapsed_shows_combat_stats_only():
     assert "命中" in texts and "伤害" in texts and "体力" in texts and "魔力" in texts
     # 收起态不展开六大属性。
     assert "力量" not in texts
-    assert "▸ 属性" in texts
+    assert "展开属性" in texts
     assert layout.player_cards[0][3] == render.PLAYER_CARD_HEIGHT
 
 
@@ -120,7 +120,7 @@ def test_player_card_expanded_shows_six_attributes():
     texts = " ".join(text for text, *_ in canvas.texts)
     for attribute in ("力量", "敏捷", "体质", "智力", "感知", "魅力"):
         assert f"{attribute} " in texts
-    assert "▾ 属性" in texts
+    assert "收起属性" in texts
     assert layout.player_cards[0][3] == render.PLAYER_CARD_EXPANDED_HEIGHT
 
 

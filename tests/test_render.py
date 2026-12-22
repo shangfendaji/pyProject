@@ -9,6 +9,7 @@ from game import board, config, session
 from game.board import load_map
 from game.main import build_local_session
 from game.ui import render
+from game.ui import input as input_module
 
 
 def make_enemy(index, name="杂兵", pos=(1, 0), enemy_range=1, hp=8, max_hp=8, boss=False, down=False):
@@ -77,6 +78,104 @@ def make_view(
         "enemies": enemies or [],
         "log": log or [],
     }
+
+
+def test_long_log_lines_are_wrapped_inside_panel():
+    """日志带技能名与掷骰明细，必须折行留在面板内（曾整行溢出窗口）。"""
+    chapter_map = load_map("chapter1")
+    canvas = RecordingCanvas()
+    long_line = (
+        "玩家1 使用技能 强力打击 攻击 射手：d20=7 + 力量调整 +3 = 10，未命中 AC 11。"
+    )
+    layout = render.render(canvas, make_view(log=[long_line]), chapter_map)
+
+    log_texts = [entry for entry in canvas.texts if entry[2] >= layout.log_y]
+    assert log_texts
+    for text, _x, _y, size in log_texts:
+        assert render._approx_text_width(text, size) <= layout.panel_width
+
+
+def test_enemy_row_shows_avatar_and_basic_stats():
+    """敌人面板对齐玩家卡：名字、HP、AC、命中、伤害都要显示（不显示移动力）。"""
+    chapter_map = load_map("chapter1")
+    canvas = RecordingCanvas()
+    view = make_view(
+        phase=session.PHASE_COMBAT,
+        enemies=[
+            {
+                "index": 0,
+                "name": "射手",
+                "hp": 6,
+                "max_hp": 6,
+                "boss": False,
+                "down": False,
+            }
+        ],
+    )
+
+    render.render(canvas, view, chapter_map)
+
+    drawn = [entry[0] for entry in canvas.texts]
+    assert any("[0] 射手" in text for text in drawn)
+    assert any("HP 6/6" in text and "AC 11" in text for text in drawn)
+    assert any("命中 +2" in text and "伤害 1d6" in text for text in drawn)
+    assert not any("移动" in text for text in drawn if "HP 6/6" in text)
+    # 头像占位：名字首字画在行内方块上
+    assert "射" in drawn
+
+
+def test_player_card_stats_stay_inside_card_and_clear_of_toggle():
+    """折叠态数值行不能超出卡片，也不能被「▸ 属性」按钮压住。"""
+    chapter_map = load_map("chapter1")
+    canvas = RecordingCanvas()
+    layout = render.render(canvas, make_view(), chapter_map)
+
+    card_x, card_y, card_w, card_h = render.player_card_rect(0, layout)
+    toggle_y = render.player_card_toggle_rect(0, layout)[1]
+    assert toggle_y < card_y + 36          # 按钮在右上角，不压数值行
+    for text, x, y, size in canvas.texts:
+        if card_y + 36 <= y < card_y + card_h:
+            assert x + render._approx_text_width(text, size) <= card_x + card_w
+
+
+def test_toggle_hit_area_covers_whole_button():
+    """「展开属性」热区要覆盖整个按钮，点边缘也能展开（不能只有字形能点）。"""
+    chapter_map = load_map("chapter1")
+    view = make_view()
+    layout = render.layout_for_view(chapter_map, view, expanded=set())
+    tx, ty, tw, th = render.player_card_toggle_rect(0, layout)
+    expected = {"type": "ui", "action": "toggle_card", "seat": 1}
+
+    for point in (
+        (tx + 2, ty + 2),
+        (tx + tw - 2, ty + th - 2),
+        (tx + tw // 2, ty + th // 2),
+    ):
+        assert input_module.handle_click(
+            point, view, chapter_map, layout=layout
+        ) == expected
+
+
+def test_expanded_card_draws_all_six_attributes():
+    """点开后必须真的画出六大属性，且卡片变高（不能只剩折叠高度）。"""
+    chapter_map = load_map("chapter1")
+    player = dict(
+        make_player(1, "玩家1"),
+        attributes={
+            "力量": 16, "敏捷": 12, "体质": 12,
+            "智力": 5, "感知": 8, "魅力": 10,
+        },
+    )
+    view = make_view(players=[player])
+    layout = render.layout_for_view(chapter_map, view, expanded={1})
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map, layout=layout, expanded={1})
+
+    drawn = " | ".join(entry[0] for entry in canvas.texts)
+    for cell in ("力量 16", "敏捷 12", "体质 12", "智力 5", "感知 8", "魅力 10"):
+        assert cell in drawn
+    assert render.player_card_rect(0, layout)[3] == render.PLAYER_CARD_EXPANDED_HEIGHT
 
 
 def test_make_layout_covers_map_and_panel():
