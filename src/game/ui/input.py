@@ -160,6 +160,12 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
     if your_seat is not None and view.get("current_seat") != your_seat:
         return None
 
+    # 检定待确认：只允许点「结束回合」按钮放弃，其余点击不产生被拒的意图
+    if view.get("pending_check"):
+        if _inside(layout.end_turn_rect, x, y):
+            return {"type": "end_turn"}
+        return None
+
     # 结束回合按钮
     if _inside(layout.end_turn_rect, x, y):
         return {"type": "end_turn"}

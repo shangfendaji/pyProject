@@ -285,6 +285,15 @@ class GameSession:
                 return self._broadcast(log)
         return self._finish_turn(log)
 
+    @staticmethod
+    def _amounts_truncated(result):
+        """实际增减量是否被 HP 上下限截断（截断时原文数值已失真，不再输出）。"""
+        if result.heal_applied and result.heal_applied != result.heal:
+            return True
+        if result.damage_applied and result.damage_applied != result.damage:
+            return True
+        return False
+
     def _handle_confirm_check(self):
         """两段式检定第二段：触发者确认后掷骰并结算，然后结束回合。
 
@@ -342,7 +351,7 @@ class GameSession:
                     f"d20={result.natural} + 调整 {modifier:+d} = {total} "
                     f"对抗 DC {result.dc}"
                 )
-        if result.message and not result.critical:
+        if result.message and not result.critical and not self._amounts_truncated(result):
             lines.append(result.message)
         for seat, amount in (result.heal_applied or result.heal).items():
             target = self._player_by_seat(seat)
@@ -389,7 +398,10 @@ class GameSession:
         elif entry["kind"] == "damage":
             if self.phase != PHASE_COMBAT:
                 raise SessionError("探索阶段没有可攻击的敌人")
-            target = self._enemy_by_index(intent.get("target"))
+            target_index = intent.get("target")
+            if not isinstance(target_index, int) or isinstance(target_index, bool):
+                raise SessionError(f"{label}需要指定目标敌人：{target_index}")
+            target = self._enemy_by_index(target_index)
         else:
             seat = intent.get("target_seat")
             target = self._player_by_seat(seat)
@@ -644,13 +656,34 @@ class GameSession:
 
     def _end_turn(self):
         player = self._require_current_player()
+        log = [f"{player.name} 结束回合"]
+        if self._check_explore_outcome(log):
+            return self._broadcast(log)
         self._advance_turn()
-        return self._broadcast([f"{player.name} 结束回合"])
+        return self._broadcast(log)
 
     def _finish_turn(self, log):
         """行动用完即换人（探索阶段；战斗阶段走 _finish_combat_turn）。"""
+        if self._check_explore_outcome(log):
+            return self._broadcast(log)
         self._advance_turn()
         return self._broadcast(log)
+
+    def _check_explore_outcome(self, log):
+        """探索阶段判负：所有未撤离玩家均已倒地 → 结束对局。
+
+        战斗阶段的同类判定在 `_check_combat_outcome`；探索阶段的陷阱与检定
+        伤害同样可能放倒全队，若不在回合收尾时判负，current_seat 会被置空
+        而阶段仍停在探索，对局永久卡死。
+        """
+        alive = self._alive_players()
+        if alive and all(player.down for player in alive):
+            self.phase = PHASE_OVER
+            self.outcome = OUTCOME_LOSE
+            self.current_seat = None
+            log.append("全体玩家倒地，对局失败")
+            return True
+        return False
 
     # ---- 战斗阶段 ----
 

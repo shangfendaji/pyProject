@@ -8,6 +8,7 @@
 
 import pytest
 
+from game import config
 from game.board import Cell
 from game.character import PlayerCharacter
 from game.combat import CombatError, CombatResolver
@@ -333,6 +334,42 @@ class TestSessionAbilityActions:
         )
         game.step({"type": "action", "action": "skill", "skill_id": "second_wind"})
         assert p.hp == 10 + 4 + 1   # 1d6=4 + 体质调整 1
+
+    def test_heal_spell_uses_mana(self):
+        """治疗类法术走魔力而非体力。"""
+        healer = PlayerCharacter("谢诗祺", "医师", 2)
+        target = warrior(seat=1)
+        target.hp = 10
+        resolver = CombatResolver(rng=FixedRng(5))   # 1d8=5
+
+        resolver.resolve("spell", healer, target, "cure_wounds")
+
+        cost = config.ability_entry("spell", "cure_wounds")["cost"]
+        assert target.hp > 10
+        assert healer.mana == healer.max_mana - cost   # 治疗术按数据表消耗魔力
+        assert healer.stamina == healer.max_stamina    # 体力不动
+
+    def test_out_of_range_skill_spends_nothing(self):
+        """射程/视线不通过时既不扣资源也不掷骰。"""
+        cells = {(x, y): Cell() for x in range(6) for y in range(3)}
+        actor = warrior()
+        actor.x, actor.y = 0, 0
+        enemy = make_enemy()
+        enemy.x, enemy.y = 5, 0        # 远超强力打击射程 1
+        resolver = CombatResolver(rng=FixedRng())
+        resolver.bind_cells(cells)
+
+        with pytest.raises(CombatError, match="射程"):
+            resolver.resolve("skill", actor, enemy, "power_strike")
+
+        assert actor.stamina == 22
+        assert enemy.hp == 8
+
+    def test_damage_skill_without_target_raises_clear_error(self):
+        game, _player = _combat_session()
+        with pytest.raises(SessionError, match="需要指定目标敌人"):
+            game.step({"type": "action", "action": "skill",
+                       "skill_id": "power_strike"})
 
     def test_heal_skill_requires_target_seat(self):
         p = warrior()

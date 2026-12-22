@@ -347,3 +347,64 @@ def test_check_zero_amount_branch_is_not_logged_as_zero(tmp_path):
 
     assert result.heal == {}
     assert result.heal_applied == {}
+
+
+# ---------------------------------------------------------------------------
+# 探索阶段全队倒地必须判负（否则 current_seat 置空、阶段仍探索 → 卡死）
+# ---------------------------------------------------------------------------
+
+
+def test_check_damage_that_downs_everyone_loses_the_game():
+    """自然 1 双倍惩罚放倒全队时，回合收尾必须判负而不是卡死。"""
+    game, _engine, _rng = make_session(1)   # 自然 1 → 伤害 2×2=4
+    player = game.players[0]
+    player.hp = 3
+
+    game.step({"type": "action", "action": "investigate"})
+    snapshot = game.step({"type": "action", "action": "confirm_check"})
+
+    assert player.down is True
+    assert snapshot["phase"] == "结束阶段"
+    assert snapshot["outcome"] == "失败"
+    assert game.current_seat is None
+    assert any("全体玩家倒地" in line for line in snapshot["log"])
+
+
+def test_all_target_check_wipes_party_and_loses(tmp_path):
+    """target: all 的检定同样可以放倒全队，必须判负。"""
+    import json
+
+    data = {
+        "name": "落石",
+        "events": {
+            "E_WIPE": {
+                "title": "落石",
+                "kind": "check",
+                "dc": 30,
+                "attribute": "敏捷",
+                "on_failure": {"target": "all", "damage": 9, "message": "落石砸下。"},
+            }
+        },
+    }
+    (tmp_path / "wipe.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    cells = {(x, y): Cell() for x in range(3) for y in range(3)}
+    cells[(0, 0)] = Cell(event_id="E_WIPE")
+    p1 = make_player(seat=1)
+    p2 = make_player(seat=2)
+    p1.name, p2.name = "甲", "乙"
+    p1.hp = p2.hp = 5
+    game = GameSession(
+        chapter_id="wipe",
+        cells=cells,
+        players=[p1, p2],
+        event_engine=EventEngine("wipe", events_dir=tmp_path, rng=FixedRng(10)),
+    )
+
+    game.step({"type": "action", "action": "investigate"})
+    snapshot = game.step({"type": "action", "action": "confirm_check"})
+
+    assert p1.down and p2.down
+    assert snapshot["phase"] == "结束阶段"
+    assert snapshot["outcome"] == "失败"

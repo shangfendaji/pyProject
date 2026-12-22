@@ -66,6 +66,31 @@ def test_handle_key_confirms_pending_check():
     assert input_module.handle_key("d", view, chapter_map) is None
 
 
+def test_click_ignored_while_check_pending():
+    """检定待确认时点地图不发 move；点「结束回合」等于放弃检定。"""
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    game_session.step({"type": "action", "action": "investigate"})
+    view = game_session.snapshot()
+    layout = render.make_layout(chapter_map)
+    assert view["pending_check"] is not None
+
+    assert input_module.handle_click(
+        (2, 2), view, chapter_map, layout=layout
+    ) is None
+
+    rx, ry, rw, rh = layout.end_turn_rect
+    center = (rx + rw // 2, ry + rh // 2)
+    assert input_module.handle_click(
+        center, view, chapter_map, layout=layout
+    ) == {"type": "end_turn"}
+
+
 def test_click_adjacent_tile_returns_move_intent():
     _, chapter_map, view = SnapshotFactory.explore()
     layout = render.make_layout(chapter_map)
