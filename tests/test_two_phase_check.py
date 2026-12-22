@@ -370,6 +370,50 @@ def test_check_damage_that_downs_everyone_loses_the_game():
     assert any("全体玩家倒地" in line for line in snapshot["log"])
 
 
+def test_all_target_check_skips_evacuated_players(tmp_path):
+    """已撤离玩家完全退出对局：target: all 的伤害不应波及他们。"""
+    import json
+
+    data = {
+        "name": "毒雾",
+        "events": {
+            "E_POISON": {
+                "title": "毒雾",
+                "kind": "check",
+                "dc": 30,
+                "attribute": "体质",
+                "on_failure": {"target": "all", "damage": 5, "message": "毒雾扩散。"},
+            }
+        },
+    }
+    (tmp_path / "poison.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    cells = {(x, y): Cell() for x in range(3) for y in range(3)}
+    cells[(0, 0)] = Cell(event_id="E_POISON")
+    gone = make_player(seat=1)
+    gone.name = "已撤离者"
+    gone.evacuated = True
+    gone.hp = 20
+    here = make_player(seat=2)
+    here.name = "在场者"
+    here.hp = 20
+    game = GameSession(
+        chapter_id="poison",
+        cells=cells,
+        players=[gone, here],
+        event_engine=EventEngine("poison", events_dir=tmp_path, rng=FixedRng(10)),
+    )
+    assert game.current_seat == 2   # 已撤离者不再轮到他
+
+    game.step({"type": "action", "action": "investigate"})
+    snapshot = game.step({"type": "action", "action": "confirm_check"})
+
+    assert gone.hp == 20            # 已撤离者不受影响
+    assert here.hp == 15            # 在场者承受 5 点
+    assert not any("已撤离者" in line for line in snapshot["log"])
+
+
 def test_all_target_check_wipes_party_and_loses(tmp_path):
     """target: all 的检定同样可以放倒全队，必须判负。"""
     import json

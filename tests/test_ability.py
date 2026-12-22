@@ -335,6 +335,18 @@ class TestSessionAbilityActions:
         game.step({"type": "action", "action": "skill", "skill_id": "second_wind"})
         assert p.hp == 10 + 4 + 1   # 1d6=4 + 体质调整 1
 
+    def test_damage_log_has_no_double_sign(self):
+        """伤害公式里已经带「+」的连接符，调整值不应再重复正号。"""
+        actor = warrior()
+        enemy = make_enemy()
+        resolver = CombatResolver(rng=FixedRng(10, 5))
+
+        detail = resolver.resolve("skill", actor, enemy, "power_strike")
+
+        line = detail["log"][0]
+        assert "+ +" not in line
+        assert "1d8=5 +3 = 8" in line   # 5 + 力量调整 3
+
     def test_heal_spell_uses_mana(self):
         """治疗类法术走魔力而非体力。"""
         healer = PlayerCharacter("谢诗祺", "医师", 2)

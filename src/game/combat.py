@@ -486,6 +486,6 @@ class CombatResolver:
         return (
             f"{prefix}d20={attack.natural} + {attr}调整 {modifier:+d} = "
             f"{attack.total}，命中 AC {attack.target_ac}；"
-            f"伤害 {entry['damage_dice']}={damage.dice.total} + {modifier:+d} = "
+            f"伤害 {entry['damage_dice']}={damage.dice.total} {modifier:+d} = "
             f"{damage.total} 点伤害。"
         )
