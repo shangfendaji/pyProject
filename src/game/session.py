@@ -231,10 +231,6 @@ class GameSession:
             raise SessionError("探索阶段不能攻击")
         raise SessionError(f"未知行动：{action}")
 
-    def _active_party(self):
-        """参与事件结算的玩家：已撤离者完全退出对局，不再受事件影响。"""
-        return [player for player in self.players if not player.evacuated]
-
     def _event_is_check(self, event_id) -> bool:
         """事件引擎是否把该事件判定为两段式 check。
 
@@ -271,7 +267,7 @@ class GameSession:
         result = self.event_engine.run(
             cell.event_id,
             trigger=player,
-            party=self._active_party(),
+            party=self._alive_players(),
             consumed=self.consumed_events,
         )
         if result is None:
@@ -318,7 +314,7 @@ class GameSession:
         result = self.event_engine.run(
             pending["event_id"],
             trigger=player,
-            party=self._active_party(),
+            party=self._alive_players(),
             consumed=self.consumed_events,
         )
         if result is None:
