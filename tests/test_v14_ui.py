@@ -101,7 +101,7 @@ def test_player_card_collapsed_shows_combat_stats_only():
     assert "命中" in texts and "伤害" in texts and "体力" in texts and "魔力" in texts
     # 收起态不展开六大属性。
     assert "力量" not in texts
-    assert "▸ 属性" in texts
+    assert "展开属性" in texts
     assert layout.player_cards[0][3] == render.PLAYER_CARD_HEIGHT
 
 
@@ -120,7 +120,7 @@ def test_player_card_expanded_shows_six_attributes():
     texts = " ".join(text for text, *_ in canvas.texts)
     for attribute in ("力量", "敏捷", "体质", "智力", "感知", "魅力"):
         assert f"{attribute} " in texts
-    assert "▾ 属性" in texts
+    assert "收起属性" in texts
     assert layout.player_cards[0][3] == render.PLAYER_CARD_EXPANDED_HEIGHT
 
 
@@ -285,6 +285,10 @@ def test_lobby_vertical_card_states():
         if x == card2[0] and w == card2[2] and fill is not None
     }
     assert render.role_background_color("游侠") in ready_fills
+    # 选角后必须画出角色立绘（assets/char_*.png），不能只剩渐变占位。
+    drawn_paths = [path for _x, _y, path, _size, _w, _h in canvas.images]
+    assert any(path.endswith("char_ranger.png") for path in drawn_paths)
+    assert render.role_asset_path("战士") in drawn_paths
     # Host 竖卡有青色边框。
     card1 = render.lobby_card_rect(0, layout)
     assert any(

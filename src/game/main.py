@@ -1303,9 +1303,9 @@ def _handle_menu_event(pygame, menu, event):
 def _menu_key_text(pygame, event):
     """KEYDOWN → 菜单按键名 / 单字符；无法当作输入时返回 None。
 
-    普通字符取 ``event.unicode`` 而不是 ``pygame.key.name(event.key)``：后者
-    只给物理键位名，丢掉 Shift 信息（Shift+; 仍得到 ``';'``），地址里的冒号
-    会输不进去；小键盘数字还会变成 ``'[1]'`` 这样的多字符键名。
+    普通字符优先取 ``event.unicode``（带 Shift 信息，冒号能输进去），但中文
+    输入法或小键盘常常给出空 ``unicode``，所以拿不到字符时按物理键位兜底
+    （见 `_menu_key_fallback`）——否则「输入端口」这类纯数字输入会整段失灵。
     """
     if event.key == pygame.K_ESCAPE:
         return "escape"
@@ -1313,9 +1313,40 @@ def _menu_key_text(pygame, event):
         return "enter"
     if event.key == pygame.K_BACKSPACE:
         return "backspace"
+    if event.key == pygame.K_DELETE:
+        return "delete"
+    if event.key == pygame.K_LEFT:
+        return "left"
+    if event.key == pygame.K_RIGHT:
+        return "right"
+    if event.key == pygame.K_HOME:
+        return "home"
+    if event.key == pygame.K_END:
+        return "end"
     char = getattr(event, "unicode", "")
     if len(char) == 1 and char.isascii() and char.isprintable() and not char.isspace():
         return char
+    return _menu_key_fallback(pygame, event.key)
+
+
+def _menu_key_fallback(pygame, key):
+    """``unicode`` 为空时的按键兜底：数字（含小键盘）与地址需要的标点。"""
+    for prefix in ("K_KP", "K_"):
+        for digit in range(10):
+            if key == getattr(pygame, f"{prefix}{digit}", None):
+                return str(digit)
+    for name, char in (
+        ("K_PERIOD", "."),
+        ("K_KP_PERIOD", "."),
+        ("K_MINUS", "-"),
+        ("K_KP_MINUS", "-"),
+        ("K_COLON", ":"),
+        ("K_SEMICOLON", ":"),
+        ("K_SLASH", "/"),
+        ("K_KP_DIVIDE", "/"),
+    ):
+        if key == getattr(pygame, name, None):
+            return char
     return None
 
 
@@ -1379,6 +1410,7 @@ def run_online_ui(
     失败原因显示出来而不是直接退进程。`name` 是主菜单输入的玩家名称。
     """
     controller = RemoteController(chapter_map)
+    target = f"{address[0]}:{address[1]}"
     try:
         controller.connect(
             address,
@@ -1386,8 +1418,16 @@ def run_online_ui(
             claim_token=claim_token,
             name=name,
         )
+    except KeyboardInterrupt:
+        # 建连期间按了 Ctrl+C：当成「取消连接」回到菜单，而不是把进程打断
+        # 在这里留下一屏 socket 堆栈（曾经的表现就是「输入端口后自动崩溃」）。
+        message = f"已取消连接：{target}"
+        print(message)
+        if error_sink is not None:
+            error_sink.append(message)
+        return False
     except OSError as exc:
-        message = f"连接 Host 失败：{exc}"
+        message = f"连接 Host 失败：{target}（{exc}）"
         print(message)
         if error_sink is not None:
             error_sink.append(message)
@@ -1586,4 +1626,9 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        # Ctrl+C 正常退出：不打印 socket/栈堆（建连阻塞时最容易误按）。
+        print("\n已退出")
+        sys.exit(0)
