@@ -297,7 +297,8 @@ class EventEngine:
             consumed=self._default_once(definition),
         )
 
-    # check 属性名 -> PlayerCharacter 上实际属性的映射
+    # 旧事件数据的兼容映射：历史 JSON 可能用派生字段名（attack / ac 等）
+    # 作检定属性。新数据应直接写六大属性名（力量/敏捷/…），走 ability_mod。
     _CHECK_ATTR_MAP: dict[str, str] = {
         "attack": "attack",
         "strength": "strength",
@@ -318,11 +319,11 @@ class EventEngine:
 
         v1.4 大成功 / 大失败：自然 20 必成功且分支效果翻倍，自然 1 必失败且
         分支惩罚翻倍，两者都无视修正。效果翻倍同时作用于 `target: self` 与
-        `target: all` 两类分支。
+        `target: all` 两类分支。未声明 `attribute` 时不加任何修正（纯 d20）。
         """
         dc = definition.get("dc", 10)
-        attr = definition.get("attribute", "attack")
-        if trigger is not None:
+        attr = definition.get("attribute")
+        if trigger is not None and attr:
             if attr in config.ATTRIBUTES:
                 # v1.4 六大属性：走统一调整值，避免 getattr 取不到而恒为 0。
                 mod = trigger.ability_mod(attr)

@@ -477,6 +477,7 @@ def test_combat_attack_and_heal_intents_work_with_real_session():
     assert game_session.enemies[0].hp <= 8
     game_session.step({"type": "end_turn"})
 
+    players[0].take_damage(5)   # 目标掉血，治疗才有效（满血属无效施放）
     player_row = render.player_row_rect(0, layout)
     heal = input_module.handle_click(
         (player_row[0] + 80, player_row[1] + player_row[3] // 2),

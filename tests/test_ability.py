@@ -247,13 +247,37 @@ class TestAbilityHeal:
         with pytest.raises(CombatError, match="不是可治疗"):
             resolver.resolve("skill", actor, enemy, "bandage")
 
-    def test_heal_full_hp_costs_nothing(self):
-        """目标满血属于无效施放：既不掷骰也不消耗体力。"""
+    def test_heal_skill_on_full_hp_target_raises_and_costs_nothing(self):
+        """目标满血属于无效施放：抛 CombatError，既不掷骰也不消耗体力。"""
         actor = warrior()
         actor.hp = actor.max_hp
         resolver = CombatResolver(rng=FixedRng())   # 不应掷骰
-        resolver.resolve("skill", actor, actor, "second_wind")
+        with pytest.raises(CombatError, match="HP 已满"):
+            resolver.resolve("skill", actor, actor, "second_wind")
         assert actor.stamina == 22
+
+    def test_heal_skill_on_downed_target_raises(self):
+        """倒地队友要复活而不是治疗，报错文案需指向复活。"""
+        actor = warrior()
+        target = warrior(seat=2)
+        target.take_damage(999)
+        resolver = CombatResolver(rng=FixedRng())
+        with pytest.raises(CombatError, match="需要先复活"):
+            resolver.resolve("skill", actor, target, "bandage")
+        assert actor.stamina == 22
+
+    def test_heal_target_is_validated_before_range(self):
+        """满血队友即使在射程外，也报「HP 已满」而不是「射程」——先判目标再判射程。"""
+        cells = {(x, y): Cell() for x in range(6) for y in range(3)}
+        healer = warrior()
+        healer.x, healer.y = 0, 0
+        target = warrior(seat=2)
+        target.x, target.y = 5, 0        # 远超包扎射程 1，且满血
+        resolver = CombatResolver(rng=FixedRng())
+        resolver.bind_cells(cells)
+
+        with pytest.raises(CombatError, match="HP 已满"):
+            resolver.resolve("skill", healer, target, "bandage")
 
 
 # ---------------------------------------------------------------------------
@@ -345,7 +369,8 @@ class TestSessionAbilityActions:
 
         line = detail["log"][0]
         assert "+ +" not in line
-        assert "1d8=5 +3 = 8" in line   # 5 + 力量调整 3
+        assert "1d8=5（力量调整 +3）" in line   # 5 + 力量调整 3
+        assert "共造成 8 点伤害" in line
 
     def test_heal_spell_uses_mana(self):
         """治疗类法术走魔力而非体力。"""
@@ -398,8 +423,35 @@ class TestSessionAbilityActions:
             chapter_id="c", cells=make_cells(), players=[p],
             resolver=CombatResolver(rng=FixedRng()),
         )
-        p.hp = 10       # 非满血，否则治疗会走「无效不消耗」分支
+        p.hp = 10       # 非满血，否则治疗会先被「HP 已满」拦下
         p.stamina = 0   # 构造时已恢复过一次，这里手动清零
         with pytest.raises(SessionError, match="体力不足"):
             game.step({"type": "action", "action": "skill",
                        "skill_id": "second_wind"})
+
+    def test_invalid_heal_does_not_consume_the_action(self):
+        """无效治疗（满血队友）抛 SessionError，不换人、不标记已行动。"""
+        p1 = warrior(seat=1)
+        p2 = warrior(seat=2)
+        game = GameSession(
+            chapter_id="c", cells=make_cells(), players=[p1, p2],
+            resolver=CombatResolver(rng=FixedRng()),
+        )
+
+        with pytest.raises(SessionError, match="HP 已满"):
+            game.step({"type": "action", "action": "heal", "target": 2})
+
+        assert game.current_seat == 1     # 回合没有因为无效操作被消耗
+        assert game.acted is False
+
+    def test_invalid_ability_heal_does_not_mark_acted(self):
+        """战斗阶段的无效技能治疗同样不算行动，玩家还能继续攻击。"""
+        game, player = _combat_session()
+        player.hp = player.max_hp        # 自身满血
+
+        with pytest.raises(SessionError, match="HP 已满"):
+            game.step({"type": "action", "action": "skill",
+                       "skill_id": "second_wind"})
+
+        assert game.acted is False
+        assert player.stamina == 22      # 未扣体力
