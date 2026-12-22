@@ -690,9 +690,10 @@ def test_lobby_host_start_requires_can_start_and_host_seat():
     assert input_module.handle_lobby_click(
         start, lobby, layout=layout, your_seat=1
     ) == {"type": "start"}
+    # 同一位置对非 Host 是「准备 / 取消」按钮：不会开始。
     assert input_module.handle_lobby_click(
         start, lobby, layout=layout, your_seat=2
-    ) is None
+    ) != {"type": "start"}
     lobby["can_start"] = False
     assert input_module.handle_lobby_click(
         start, lobby, layout=layout, your_seat=1

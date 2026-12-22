@@ -192,7 +192,11 @@ class Lobby:
         return tuple(sorted(self._seats))
 
     def view(self):
-        """准备界面 / 广播用的只读快照。"""
+        """准备界面 / 广播用的只读快照。
+
+        ``seats[].name`` 是该 seat 玩家入房时报的名称（没报为 ``None``），
+        等待房间据此显示竖卡标题。
+        """
         return {
             "capacity": self.capacity,
             "started": self.started,
@@ -202,6 +206,7 @@ class Lobby:
                     "seat": seat,
                     "occupied": seat in self._seats,
                     "ready": seat in self._ready,
+                    "name": self._names.get(seat),
                 }
                 for seat in range(1, self.capacity + 1)
             ],

@@ -15,6 +15,7 @@ from game import session as session_module
 from game import board as board_module
 from game.combat import in_range_and_sight
 from game.lobby import HOST_SEAT
+from game.ui import popup as ui_popup
 from game.ui.theme import (
     DEFAULT_THEME,
     DARK_THEME,
@@ -567,6 +568,52 @@ def lobby_ready_seats(lobby):
     }
 
 
+# 等待房间竖卡的「角色状态」三态文案（spec 3.1 / 3.6）。
+CREATION_PENDING = "待创建"
+CREATION_DONE = "已创建"
+CREATION_RECOVERED = "已恢复"
+
+
+def lobby_seat_name(seat):
+    """竖卡标题：报的名称 → 默认「玩家N」（与服务器兜底一致）。
+
+    没报名称的座位在服务器侧按「玩家N」建角色，所以竖卡与创建页都用同一个
+    兜底名，避免「seat 3」和「玩家3」两种叫法。
+    """
+    return seat.get("name") or f"玩家{seat.get('seat')}"
+
+
+def lobby_creation_state(seat):
+    """竖卡的「角色状态」三态：已创建 / 已恢复 / 待创建（空位返回 None）。
+
+    没报名称的座位也能创建（服务器按「玩家N」建角色），所以占比位就显示
+    待创建，不再按名称有无跳过。
+    """
+    if not seat.get("occupied"):
+        return None
+    if seat.get("created"):
+        return CREATION_DONE
+    if seat.get("has_save"):
+        return CREATION_RECOVERED
+    return CREATION_PENDING
+
+
+def lobby_can_start(lobby):
+    """Host 的「开始游戏」是否可点：全员准备，且占用座位已就绪。
+
+    「已就绪」= 已创建（``character_created``）或读档命中存档（``has_save``）。
+    没报名称的座位按「玩家N」建角色、也能进创建页，但服务器不把它算进开局
+    门槛（控制台模式没有创建入口），这里与服务器保持同一口径。
+    """
+    if not lobby or not lobby.get("can_start"):
+        return False
+    return all(
+        seat.get("created") or seat.get("has_save") or not seat.get("name")
+        for seat in lobby.get("seats", [])
+        if seat.get("occupied")
+    )
+
+
 def view_ready_seats(view):
     """快照里能读到的「已准备」seat 集合（欢迎快照带 ``lobby`` 时才有）。"""
     return lobby_ready_seats(view.get("lobby"))
@@ -771,6 +818,17 @@ def render(canvas, view, chapter_map, *, layout=None, your_seat=None,
 # ---- 大厅渲染 / 交互 ----
 
 
+LOBBY_MARGIN = 48
+LOBBY_CARD_WIDTH = 190
+LOBBY_CARD_HEIGHT = 266      # 约 5:7（spec 3.1）
+LOBBY_CARD_GAP = 24
+LOBBY_TITLE_Y = 30
+LOBBY_CARDS_Y = 108
+LOBBY_BUTTON_W = 220
+LOBBY_BUTTON_H = 48
+LOBBY_MIN_WIDTH = 900
+
+
 @dataclass(frozen=True)
 class LobbyLayout:
     """等待房间布局：竖卡、房间码、复制/准备/开始按钮的位置。"""
@@ -785,37 +843,45 @@ class LobbyLayout:
     start_rect: tuple[int, int, int, int]
     copy_rect: tuple[int, int, int, int]
     code_y: int
+    divider_y: int
 
 
 def make_lobby_layout(capacity=4) -> LobbyLayout:
+    """等待房间布局：顶部标题 → 居中竖卡 → 分隔线 → 房间码 → 按钮 → 提示。
+
+    竖卡按容量横向居中排列（4 人房 4 张），窗口最小 900 宽，避免 2 人房
+    时卡片挤在左上、右侧留一大片空白。
+    """
     capacity = max(1, capacity)
-    margin = 40
-    card_y = 90
-    card_width = 160
-    card_height = 224  # 约 5:7
-    card_gap = 20
-    cards_width = capacity * card_width + (capacity - 1) * card_gap
-    width = max(cards_width + margin * 2, 720)
+    cards_width = capacity * LOBBY_CARD_WIDTH + (capacity - 1) * LOBBY_CARD_GAP
+    width = max(cards_width + 2 * LOBBY_MARGIN, LOBBY_MIN_WIDTH)
     start_x = (width - cards_width) // 2
     cards = tuple(
-        (start_x + index * (card_width + card_gap), card_y, card_width, card_height)
+        (
+            start_x + index * (LOBBY_CARD_WIDTH + LOBBY_CARD_GAP),
+            LOBBY_CARDS_Y,
+            LOBBY_CARD_WIDTH,
+            LOBBY_CARD_HEIGHT,
+        )
         for index in range(capacity)
     )
-    code_y = card_y + card_height + 24
-    button_y = code_y + 32 + 22
-    prepare_x = width // 2 - 210
+    divider_y = LOBBY_CARDS_Y + LOBBY_CARD_HEIGHT + 16
+    code_y = divider_y + 24
+    button_y = code_y + 46
+    button_x = (width - LOBBY_BUTTON_W) // 2
     return LobbyLayout(
         width=width,
-        height=button_y + 44 + 12 + 28,
-        card_y=card_y,
-        card_width=card_width,
-        card_height=card_height,
+        height=button_y + LOBBY_BUTTON_H + 16 + 28 + 24,
+        card_y=LOBBY_CARDS_Y,
+        card_width=LOBBY_CARD_WIDTH,
+        card_height=LOBBY_CARD_HEIGHT,
         cards=cards,
-        prepare_rect=(prepare_x, button_y, 200, 44),
-        start_rect=(width // 2 + 10, button_y, 200, 44),
+        prepare_rect=(button_x, button_y, LOBBY_BUTTON_W, LOBBY_BUTTON_H),
+        start_rect=(button_x, button_y, LOBBY_BUTTON_W, LOBBY_BUTTON_H),
         # 「复制」按钮放在房间码最右端。
-        copy_rect=(width - margin - 90, code_y - 4, 90, 32),
+        copy_rect=(width - LOBBY_MARGIN - 96, code_y - 4, 96, 32),
         code_y=code_y,
+        divider_y=divider_y,
     )
 
 
@@ -872,6 +938,17 @@ def _draw_role_gradient(canvas, rect, role):
         canvas.rect(x, band_y, w, band_h, fill, None)
 
 
+def _approx_text_width(text, size):
+    """粗估文本宽度：CJK 按字号宽、ASCII 按约 0.55 字号宽（无需字体度量）。"""
+    return sum(size if ord(char) > 127 else int(size * 0.55) for char in text)
+
+
+def _centered_text_x(rect, text, size):
+    """让一行文字在矩形里水平居中（渲染层没有字体度量，用粗估宽度）。"""
+    x, _y, w, _h = rect
+    return x + (w - _approx_text_width(text, size)) // 2
+
+
 def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
     """画一张等待房间竖卡：Host 边框/创建者、已准备职业背景、未准备暗色、空位。"""
     theme = active_theme()
@@ -883,10 +960,18 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
     role = (player or {}).get("role") or ""
 
     if not occupied:
-        canvas.rect(x, y, w, h, theme.lobby_unready, theme.tile_outline)
-        canvas.rect(x + 8, y + 12, w - 16, h - 24, theme.card_bg, None)
-        canvas.text(x + w // 2 - 14, y + h // 2 - 30, "＋", theme.muted, size=40)
-        canvas.text(x + w // 2 - 34, y + h // 2 + 26, "坑位暂空", theme.muted, size=14)
+        # 空位：一块干净的面板 + 居中的「＋ / 坑位暂空」，不再套白色内层。
+        canvas.rect(x, y, w, h, theme.panel_bg, theme.tile_outline)
+        plus = "＋"
+        canvas.text(
+            _centered_text_x(rect, plus, 40), y + h // 2 - 44,
+            plus, theme.muted, size=40,
+        )
+        empty = "坑位暂空"
+        canvas.text(
+            _centered_text_x(rect, empty, 14), y + h // 2 + 16,
+            empty, theme.muted, size=14,
+        )
         return
 
     if ready:
@@ -910,33 +995,62 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
         canvas.rect(x, y, w, h, None, theme.card_outline)
 
     if host:
-        canvas.rect(x + 8, y + 8, 64, 22, theme.card_outline, None)
-        canvas.text(x + 16, y + 11, "创建者", theme.host_badge_text, size=12)
+        badge = (x + 10, y + 10, 68, 24)
+        canvas.rect(*badge, theme.card_outline, None)
+        canvas.text(
+            _centered_text_x(badge, "创建者", 12), y + 15,
+            "创建者", theme.host_badge_text, size=12,
+        )
+    if your_seat is not None and number == your_seat:
+        mine = (x + w - 42, y + 10, 32, 24)
+        canvas.rect(*mine, theme.card_outline, None)
+        canvas.text(
+            _centered_text_x(mine, "我", 12), y + 15,
+            "我", theme.host_badge_text, size=12,
+        )
 
-    name = (player or {}).get("name") or f"seat {number}"
+    # 卡片底部信息区：已准备的职业背景偏暗，垫一条深底保证文字可读。
     if ready:
-        name_color = theme.card_text_on_bg
-        state_color = theme.card_text_muted_on_bg
-    else:
-        name_color = theme.text
-        state_color = theme.muted
-    canvas.text(x + 12, y + h - 62, name, name_color, size=16)
+        canvas.rect(x, y + h - 96, w, 96, theme.lobby_unready, None)
+
+    name = (
+        seat.get("name")
+        or (player or {}).get("name")
+        or lobby_seat_name(seat)
+    )
+    # 已准备用职业背景、未准备用暗色底（#0c0f10）：两种都是深色，文字统一用浅色。
+    name_color = theme.card_text_on_bg
+    state_color = theme.card_text_muted_on_bg
+    text_x = x + 14
+    canvas.text(text_x, y + h - 82, name, name_color, size=18)
     if ready:
         state_text = f"{role} · 已准备" if role else "已准备"
     else:
         state_text = "未准备"
-    canvas.text(x + 12, y + h - 38, state_text, state_color, size=13)
-    if your_seat is not None and number == your_seat:
-        canvas.text(x + w - 44, y + h - 62, "我", theme.card_outline, size=12)
+    canvas.text(text_x, y + h - 54, state_text, state_color, size=13)
+    creation = lobby_creation_state(seat)
+    if creation:
+        canvas.text(text_x, y + h - 30, f"角色：{creation}", state_color, size=12)
 
 
 def render_lobby(canvas, lobby, *, players=None, your_seat=None, notice=None,
                  room_code=None) -> LobbyLayout:
-    """渲染等待房间：四张竖卡、Host 标记、房间码/复制、准备与开始按钮。"""
+    """渲染等待房间：标题 + 模式徽标 → 居中竖卡 → 分隔线 → 房间码/复制 → 按钮。"""
     theme = active_theme()
     layout = make_lobby_layout(lobby_capacity(lobby))
     canvas.clear(theme.background)
-    canvas.text(40, 24, "等待房间", theme.text, size=24)
+    canvas.text(LOBBY_MARGIN, LOBBY_TITLE_Y, "等待房间", theme.text, size=28)
+
+    # 读档房 / 新开局（spec 3.5）：右上角小徽标，不干扰主标题。
+    mode = lobby.get("mode")
+    if mode:
+        mode_label = "加载存档" if mode == "load" else "新开游戏"
+        chip = (layout.width - LOBBY_MARGIN - 112, LOBBY_TITLE_Y + 2, 112, 30)
+        canvas.rect(*chip, theme.panel_bg, theme.tile_outline)
+        canvas.text(
+            _centered_text_x(chip, mode_label, 14), chip[1] + 7,
+            mode_label, theme.muted, size=14,
+        )
 
     by_seat = {player.get("seat"): player for player in (players or [])}
     for index, seat in enumerate(lobby.get("seats", [])):
@@ -948,38 +1062,428 @@ def render_lobby(canvas, lobby, *, players=None, your_seat=None, notice=None,
             your_seat=your_seat,
         )
 
+    # 卡片区与底部操作区之间用一条细分隔线拉开层级。
+    canvas.rect(
+        LOBBY_MARGIN, layout.divider_y,
+        layout.width - 2 * LOBBY_MARGIN, 1, theme.tile_outline, None,
+    )
+
     code = room_code or "—"
-    canvas.text(40, layout.code_y, f"房间码：{code}", theme.text, size=16)
+    canvas.text(
+        LOBBY_MARGIN, layout.code_y + 6,
+        f"房间码：{code}", theme.text, size=17,
+    )
     cx, cy, cw, ch = layout.copy_rect
     canvas.rect(cx, cy, cw, ch, theme.button, theme.tile_outline)
-    canvas.text(cx + 28, cy + 8, "复制", theme.text, size=14)
+    canvas.text(
+        _centered_text_x(layout.copy_rect, "复制", 14), cy + 9,
+        "复制", theme.text, size=14,
+    )
 
     if your_seat is not None and your_seat != HOST_SEAT:
         prepare_rect = layout.prepare_rect
-        canvas.rect(
-            prepare_rect[0], prepare_rect[1], prepare_rect[2], prepare_rect[3],
-            theme.button, theme.tile_outline,
-        )
+        canvas.rect(*prepare_rect, theme.button, theme.tile_outline)
         canvas.text(
-            prepare_rect[0] + 48, prepare_rect[1] + 10,
+            _centered_text_x(prepare_rect, "准备 / 取消", 16),
+            prepare_rect[1] + (prepare_rect[3] - 16) // 2,
             "准备 / 取消", theme.text, size=16,
         )
     if your_seat == HOST_SEAT:
         start_rect = layout.start_rect
-        fill = theme.accent if lobby.get("can_start") else theme.muted
-        canvas.rect(
-            start_rect[0], start_rect[1], start_rect[2], start_rect[3],
-            fill, theme.tile_outline,
-        )
+        fill = theme.accent if lobby_can_start(lobby) else theme.muted
+        canvas.rect(*start_rect, fill, theme.tile_outline)
         canvas.text(
-            start_rect[0] + 52, start_rect[1] + 10,
+            _centered_text_x(start_rect, "开始游戏", 16),
+            start_rect[1] + (start_rect[3] - 16) // 2,
             "开始游戏", theme.on_accent, size=16,
         )
     if notice:
         canvas.text(
-            40, layout.prepare_rect[1] + layout.prepare_rect[3] + 12,
+            LOBBY_MARGIN, layout.prepare_rect[1] + layout.prepare_rect[3] + 16,
             notice, theme.danger, size=14,
         )
+    return layout
+
+
+# ---- 角色创建界面（v1.4，spec 3.2 / 3.6）----
+
+CREATE_WIDTH = 960
+CREATE_HEIGHT = 680
+CREATE_MARGIN = 40
+# 左栏：六大属性，每行「名称 · 数值 · − · ＋」。
+CREATE_ROW_TOP = 100
+CREATE_ROW_HEIGHT = 40
+CREATE_MINUS_X = 210
+CREATE_VALUE_X = 252
+CREATE_PLUS_X = 330
+CREATE_STEP_W = 34
+CREATE_STEP_H = 30
+# 右栏：职业四选一（2×2）+ 派生值预览。
+CREATE_ROLE_X = (520, 728)
+CREATE_ROLE_TOP = 128
+CREATE_ROLE_W = 196
+CREATE_ROLE_H = 64
+CREATE_ROLE_GAP = 12
+CREATE_PREVIEW_RECT = (520, 292, 404, 96)
+# 下半区：技能 / 法术勾选，一行一项，整行可点。
+CREATE_LIST_TOP = 432
+CREATE_LIST_ROW_H = 34
+CREATE_LIST_ROW_H_ITEM = 26
+CREATE_LIST_WIDTH = 400
+CREATE_SKILL_X = 48
+CREATE_SPELL_X = 528
+CREATE_BOTTOM_TOP = 596
+CREATE_BUTTON_W = 180
+CREATE_BUTTON_H = 44
+
+
+@dataclass(frozen=True)
+class CreateLayout:
+    """角色创建界面布局：属性 ±、职业、技能/法术勾选与底部按钮。"""
+
+    width: int
+    height: int
+    rows: tuple
+    role_rects: tuple
+    skill_rows: tuple
+    spell_rows: tuple
+    preview_rect: tuple[int, int, int, int]
+    back_rect: tuple[int, int, int, int]
+    confirm_rect: tuple[int, int, int, int]
+    points_y: int
+    list_title_y: int
+    notice_y: int
+
+
+def make_create_layout(draft) -> CreateLayout:
+    """角色创建界面布局；技能/法术行数随职业可用列表变化（渲染与点击共用）。"""
+    rows = tuple(
+        (
+            attribute,
+            (
+                CREATE_MINUS_X,
+                CREATE_ROW_TOP + index * CREATE_ROW_HEIGHT + 4,
+                CREATE_STEP_W,
+                CREATE_STEP_H,
+            ),
+            (
+                CREATE_PLUS_X,
+                CREATE_ROW_TOP + index * CREATE_ROW_HEIGHT + 4,
+                CREATE_STEP_W,
+                CREATE_STEP_H,
+            ),
+        )
+        for index, attribute in enumerate(config.ATTRIBUTES)
+    )
+    role_rects = tuple(
+        (
+            role,
+            (
+                CREATE_ROLE_X[index % 2],
+                CREATE_ROLE_TOP + (index // 2) * (CREATE_ROLE_H + CREATE_ROLE_GAP),
+                CREATE_ROLE_W,
+                CREATE_ROLE_H,
+            ),
+        )
+        for index, role in enumerate(config.ROLES)
+    )
+    skill_rows = _ability_rows(draft.available_skills(), CREATE_SKILL_X)
+    spell_rows = _ability_rows(draft.available_spells(), CREATE_SPELL_X)
+    return CreateLayout(
+        width=CREATE_WIDTH,
+        height=CREATE_HEIGHT,
+        rows=rows,
+        role_rects=role_rects,
+        skill_rows=skill_rows,
+        spell_rows=spell_rows,
+        preview_rect=CREATE_PREVIEW_RECT,
+        back_rect=(CREATE_MARGIN, CREATE_BOTTOM_TOP, CREATE_BUTTON_W, CREATE_BUTTON_H),
+        confirm_rect=(
+            CREATE_WIDTH - CREATE_MARGIN - CREATE_BUTTON_W,
+            CREATE_BOTTOM_TOP,
+            CREATE_BUTTON_W,
+            CREATE_BUTTON_H,
+        ),
+        points_y=58,
+        list_title_y=400,
+        notice_y=CREATE_BOTTOM_TOP + CREATE_BUTTON_H + 12,
+    )
+
+
+def _ability_rows(entries, x):
+    """技能/法术行：整行都是点击区（勾选框 + 名称 + 消耗）。"""
+    return tuple(
+        (
+            entry,
+            (x, CREATE_LIST_TOP + index * CREATE_LIST_ROW_H,
+             CREATE_LIST_WIDTH, CREATE_LIST_ROW_H_ITEM),
+        )
+        for index, entry in enumerate(entries)
+    )
+
+
+def render_create(canvas, draft, *, layout=None, notice=None) -> CreateLayout:
+    """渲染角色创建界面：属性分配、职业四选一、技能/法术勾选、派生值预览。"""
+    theme = active_theme()
+    layout = layout or make_create_layout(draft)
+    canvas.clear(theme.background)
+    canvas.text(CREATE_MARGIN, 20, "创建角色", theme.text, size=24)
+    canvas.text(
+        CREATE_MARGIN,
+        layout.points_y,
+        f"玩家名称：{draft.name or '未填写'}　"
+        f"剩余点数：{draft.remaining}（共 {config.ATTRIBUTE_POOL}）",
+        theme.muted if draft.remaining else theme.text,
+        size=15,
+    )
+
+    # 六大属性：基础 5、± 步长 1、下限 5、上限 16。
+    canvas.text(CREATE_MARGIN, CREATE_ROW_TOP - 24, "六大属性（点击 ± 分配）",
+                theme.text, size=16)
+    for attribute, minus_rect, plus_rect in layout.rows:
+        row_y = minus_rect[1] - 4
+        canvas.text(CREATE_MARGIN, row_y + 9, attribute, theme.text, size=16)
+        canvas.text(
+            CREATE_VALUE_X, row_y + 9,
+            str(draft.attributes[attribute]), theme.text, size=16,
+        )
+        for rect, label in ((minus_rect, "−"), (plus_rect, "＋")):
+            canvas.rect(rect[0], rect[1], rect[2], rect[3],
+                        theme.button, theme.tile_outline)
+            canvas.text(rect[0] + 12, rect[1] + 4, label, theme.text, size=16)
+
+    # 职业四选一：选中青色描边高亮，各显示 HP/体力/魔力加值。
+    canvas.text(CREATE_ROLE_X[0], CREATE_ROLE_TOP - 28, "职业（四选一）",
+                theme.text, size=16)
+    for role, rect in layout.role_rects:
+        selected = role == draft.role
+        canvas.rect(
+            rect[0], rect[1], rect[2], rect[3],
+            theme.selected if selected else theme.button,
+            theme.card_outline if selected else theme.tile_outline,
+        )
+        template = config.ROLES[role]
+        canvas.text(rect[0] + 14, rect[1] + 10, role, theme.text, size=18)
+        canvas.text(
+            rect[0] + 14, rect[1] + 36,
+            f"HP {template['hp_bonus']:+d}  "
+            f"体力 {template['stamina_bonus']:+d}  "
+            f"魔力 {template['mana_bonus']:+d}",
+            theme.muted,
+            size=12,
+        )
+
+    # 派生值实时预览。
+    preview = draft.preview()
+    px, py, pw, ph = layout.preview_rect
+    canvas.rect(px, py, pw, ph, theme.panel_bg, theme.tile_outline)
+    canvas.text(px + 12, py + 8, "派生值预览", theme.muted, size=14)
+    canvas.text(
+        px + 12, py + 30,
+        f"HP {preview['hp']}   AC {preview['ac']}   移动 {preview['move']}",
+        theme.text, size=14,
+    )
+    canvas.text(
+        px + 12, py + 52,
+        f"命中 {preview['hit']}   伤害 {preview['damage']}",
+        theme.text, size=14,
+    )
+    canvas.text(
+        px + 12, py + 72,
+        f"体力 {preview['stamina']}   魔力 {preview['mana']}",
+        theme.text, size=14,
+    )
+
+    # 技能 / 法术：只列本职业可用项，无槽位数量限制。
+    canvas.text(CREATE_SKILL_X - 8, layout.list_title_y,
+                "技能（点击勾选，体力消耗）", theme.text, size=16)
+    canvas.text(CREATE_SPELL_X - 8, layout.list_title_y,
+                "法术（点击勾选，魔力消耗）", theme.text, size=16)
+    for entry, rect in layout.skill_rows:
+        _draw_ability_row(canvas, entry, rect, entry["id"] in draft.skills, "体力")
+    for entry, rect in layout.spell_rows:
+        _draw_ability_row(canvas, entry, rect, entry["id"] in draft.spells, "魔力")
+
+    bx, by, bw, bh = layout.back_rect
+    canvas.rect(bx, by, bw, bh, theme.button, theme.tile_outline)
+    canvas.text(bx + 64, by + 12, "返回", theme.text, size=16)
+    cx, cy, cw, ch = layout.confirm_rect
+    canvas.rect(
+        cx, cy, cw, ch,
+        theme.muted if draft.remaining else theme.accent,
+        theme.tile_outline,
+    )
+    canvas.text(cx + 44, cy + 12, "确认创建", theme.on_accent, size=16)
+
+    text = notice or draft.error
+    if text:
+        canvas.text(CREATE_MARGIN, layout.notice_y, text, theme.danger, size=14)
+    return layout
+
+
+def _draw_ability_row(canvas, entry, rect, checked, cost_label):
+    theme = active_theme()
+    canvas.rect(
+        rect[0] + 4, rect[1] + 2, 18, 18,
+        theme.selected if checked else theme.panel_bg,
+        theme.accent if checked else theme.tile_outline,
+    )
+    if checked:
+        # 勾选标记用实心小方块：字体没有 ✓ 字形时不会变成方框乱码。
+        canvas.rect(rect[0] + 8, rect[1] + 6, 10, 10, theme.accent, None)
+    canvas.text(
+        rect[0] + 30, rect[1] + 2,
+        f"{entry['name']}（{cost_label} {entry['cost']}）",
+        theme.text,
+        size=14,
+    )
+
+
+# ---- 事件弹窗（v1.4 两段式，spec 3.2 / 3.4）----
+
+POPUP_CARD_WIDTH = 640
+POPUP_CARD_HEIGHT = 480
+POPUP_PAD = 24
+POPUP_IMAGE_HEIGHT = 120
+POPUP_ROW_HEIGHT = 34
+POPUP_BUTTON_W = 200
+POPUP_BUTTON_H = 44
+
+
+@dataclass(frozen=True)
+class PopupLayout:
+    """事件弹窗布局：叠在对局画面正中的模态卡片（图片区 → 标题 → 内容 → 按钮）。"""
+
+    width: int
+    height: int
+    card_rect: tuple[int, int, int, int]
+    image_rect: tuple[int, int, int, int]
+    title_y: int
+    body_y: int
+    table_title_y: int
+    branch_rows: tuple
+    button_rect: tuple[int, int, int, int]
+    notice_y: int
+
+
+def make_popup_layout(popup, *, width=None, height=None) -> PopupLayout:
+    """事件弹窗布局：居中的模态卡片；描述态排四行结果表，结果态不占表行。
+
+    ``width`` / ``height`` 是底层对局窗口尺寸（由调用方传入），弹窗只占其中
+    一块卡片区域，不做全屏页面。
+    """
+    width = width or POPUP_CARD_WIDTH + 2 * POPUP_PAD
+    height = height or POPUP_CARD_HEIGHT + 2 * POPUP_PAD
+    card_w = min(POPUP_CARD_WIDTH, max(360, width - 2 * POPUP_PAD))
+    card_h = min(POPUP_CARD_HEIGHT, max(380, height - 2 * POPUP_PAD))
+    card_x = (width - card_w) // 2
+    card_y = (height - card_h) // 2
+    content_x = card_x + POPUP_PAD
+    content_w = card_w - 2 * POPUP_PAD
+    image_rect = (content_x, card_y + POPUP_PAD, content_w, POPUP_IMAGE_HEIGHT)
+    title_y = image_rect[1] + POPUP_IMAGE_HEIGHT + 16
+    body_y = title_y + 34
+    table_title_y = body_y + 26
+    table_top = body_y + 52
+    rows = ()
+    if popup.get("state") == ui_popup.POPUP_PROMPT:
+        rows = tuple(
+            (
+                branch.get("label", ""),
+                branch.get("text", ""),
+                (
+                    content_x,
+                    table_top + index * POPUP_ROW_HEIGHT,
+                    content_w,
+                    POPUP_ROW_HEIGHT - 6,
+                ),
+            )
+            for index, branch in enumerate(popup.get("branches") or [])
+        )
+    button_y = card_y + card_h - POPUP_PAD - POPUP_BUTTON_H
+    return PopupLayout(
+        width=width,
+        height=height,
+        card_rect=(card_x, card_y, card_w, card_h),
+        image_rect=image_rect,
+        title_y=title_y,
+        body_y=body_y,
+        table_title_y=table_title_y,
+        branch_rows=rows,
+        button_rect=(
+            card_x + (card_w - POPUP_BUTTON_W) // 2,
+            button_y,
+            POPUP_BUTTON_W,
+            POPUP_BUTTON_H,
+        ),
+        notice_y=button_y - 24,
+    )
+
+
+def render_popup(canvas, popup, *, layout=None, your_seat=None, notice=None):
+    """把事件弹窗画成对局画面上的模态卡片（不清屏、不占全屏）。"""
+    theme = active_theme()
+    layout = layout or make_popup_layout(popup)
+    cx, cy, cw, ch = layout.card_rect
+    canvas.rect(cx, cy, cw, ch, theme.panel_bg, theme.card_outline)
+    content_x = cx + POPUP_PAD
+    content_w = cw - 2 * POPUP_PAD
+
+    # 图片区：事件插画位（素材未提供时用面板底占位，保持 spec 的自上而下顺序）。
+    ix, iy, iw, ih = layout.image_rect
+    canvas.rect(ix, iy, iw, ih, theme.background, theme.tile_outline)
+    canvas.text(ix + 16, iy + 12, "事件插图", theme.muted, size=14)
+    canvas.text(
+        content_x, layout.title_y,
+        popup.get("title") or "事件", theme.text, size=22,
+    )
+
+    if popup.get("state") == ui_popup.POPUP_PROMPT:
+        canvas.text(
+            content_x, layout.body_y,
+            popup.get("description", ""), theme.muted, size=15,
+        )
+        canvas.text(
+            content_x, layout.table_title_y,
+            "骰点结果（大成功 / 成功 / 失败 / 大失败）", theme.text, size=15,
+        )
+        for label, text, rect in layout.branch_rows:
+            canvas.rect(rect[0], rect[1], rect[2], rect[3],
+                        theme.background, theme.tile_outline)
+            canvas.text(rect[0] + 12, rect[1] + 4, label, theme.text, size=14)
+            canvas.text(rect[0] + 96, rect[1] + 4, text, theme.muted, size=14)
+    else:
+        y = layout.body_y
+        roll = ui_popup.roll_text(popup)
+        if roll:
+            canvas.text(content_x, y, roll, theme.text, size=28)
+            y += 46
+        label = popup.get("outcome_label") or ""
+        if label:
+            color = theme.accent if popup.get("success") else theme.danger
+            canvas.text(content_x, y, label, color, size=20)
+            y += 32
+        text = popup.get("text", "")
+        if text:
+            canvas.text(content_x, y, text, theme.muted, size=15)
+
+    # 底部按钮：描述态只有触发者可点（其余人只可查看），结果态所有人可点。
+    if popup.get("state") == ui_popup.POPUP_PROMPT:
+        clickable = ui_popup.can_confirm(popup, your_seat)
+        label = "确定（掷骰）"
+    else:
+        clickable = ui_popup.can_ack(popup)
+        label = "确定"
+    bx, by, bw, bh = layout.button_rect
+    canvas.rect(
+        bx, by, bw, bh,
+        theme.accent if clickable else theme.muted,
+        theme.tile_outline,
+    )
+    canvas.text(bx + 44, by + 12, label, theme.on_accent, size=16)
+
+    if notice:
+        canvas.text(content_x, layout.notice_y, notice, theme.danger, size=14)
     return layout
 
 

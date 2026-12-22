@@ -81,6 +81,9 @@ class GameSession:
 
         # v1.4 两段式检定：check 事件触发后停在这里，等触发者 confirm_check。
         self.pending_check = None
+        # 第二段掷骰后的结果（结果弹窗数据源，形状同 ``event_result``）；
+        # 所有人「确定」后由界面层调用 clear_pending_result 清掉。
+        self.pending_result = None
 
         # v1.3 撤离过关：从 cells.markers 提取撤离点坐标集合。
         self.exit_points: set[tuple[int, int]] = {
@@ -254,6 +257,7 @@ class GameSession:
         if self._event_is_check(cell.event_id):
             definition = self.event_engine.get(cell.event_id)
             title = definition.get("title", cell.event_id)
+            self.pending_result = None
             self.pending_check = {
                 "event_id": cell.event_id,
                 "trigger_seat": player.seat,
@@ -328,11 +332,72 @@ class GameSession:
         if enemies:
             # 进战斗若抛错，中间态保留，触发者可以重试确认。
             log.extend(self._enter_combat(enemies, self._position(player)))
+        self.pending_result = self._check_popup_view(pending, result)
         self.pending_check = None
         if enemies and self.phase == PHASE_COMBAT:
             log.append("进入战斗阶段")
             return self._broadcast(log)
         return self._finish_turn(log)
+
+    def _check_popup_view(self, pending, result):
+        """结果弹窗的数据源：骰点 / 结论 / 结果文字（形状同 ``event_result``）。
+
+        文字与日志保持同一条诚实规则：大成功 / 大失败或数值被上下限截断时，
+        分支原文的数值已失真，改为只报实际增减量。
+        """
+        roll = None
+        if result.natural is not None:
+            modifier = result.modifier or 0
+            roll = {
+                "die": "d20",
+                "value": result.natural,
+                "modifier": modifier,
+                "total": result.natural + modifier,
+                "dc": result.dc,
+            }
+            if result.attribute:
+                roll["attribute"] = result.attribute
+        success = result.success
+        if success is None and result.natural is not None:
+            success = result.natural + (result.modifier or 0) >= (result.dc or 0)
+        if result.critical == "大成功":
+            outcome, label = "critical_success", "大成功"
+        elif result.critical == "大失败":
+            outcome, label = "critical_failure", "大失败"
+        elif success:
+            outcome, label = "success", "成功"
+        else:
+            outcome, label = "failure", "失败"
+        text = result.message
+        if result.critical or self._amounts_truncated(result):
+            text = "；".join(self._applied_lines(result))
+        return {
+            "event_id": pending["event_id"],
+            "title": pending.get("title", ""),
+            "trigger_seat": pending.get("trigger_seat"),
+            "roll": roll,
+            "success": bool(success),
+            "outcome": outcome,
+            "outcome_label": label,
+            "text": text,
+        }
+
+    def _applied_lines(self, result):
+        """实际增减量（受 HP 上下限约束）的日志行，供结果弹窗与结算日志共用。"""
+        lines = []
+        for seat, amount in (result.heal_applied or result.heal).items():
+            target = self._player_by_seat(seat)
+            name = target.name if target is not None else f"seat {seat}"
+            lines.append(f"{name} 实际恢复 {amount} 点 HP")
+        for seat, amount in (result.damage_applied or result.damage).items():
+            target = self._player_by_seat(seat)
+            name = target.name if target is not None else f"seat {seat}"
+            lines.append(f"{name} 实际受到 {amount} 点伤害")
+        return lines
+
+    def clear_pending_result(self):
+        """关闭结果弹窗（所有人「确定」后由界面层调用）：只清展示数据，不动回合。"""
+        self.pending_result = None
 
     def _check_detail_log(self, result):
         """把检定的掷骰明细与实际数值写成可核对的日志。
@@ -354,14 +419,7 @@ class GameSession:
                 )
         if result.message and not result.critical and not self._amounts_truncated(result):
             lines.append(result.message)
-        for seat, amount in (result.heal_applied or result.heal).items():
-            target = self._player_by_seat(seat)
-            name = target.name if target is not None else f"seat {seat}"
-            lines.append(f"{name} 实际恢复 {amount} 点 HP")
-        for seat, amount in (result.damage_applied or result.damage).items():
-            target = self._player_by_seat(seat)
-            name = target.name if target is not None else f"seat {seat}"
-            lines.append(f"{name} 实际受到 {amount} 点伤害")
+        lines.extend(self._applied_lines(result))
         return lines
 
     def _cancel_pending_check(self):
@@ -375,6 +433,7 @@ class GameSession:
         player = self._require_current_player()
         event_id = self.pending_check["event_id"]
         self.pending_check = None
+        self.pending_result = None
         return self._finish_turn([f"{player.name} 暂时放弃了检定：{event_id}"])
 
     def _handle_use_ability(self, player, action, intent, finish):

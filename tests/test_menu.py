@@ -266,3 +266,140 @@ def test_menu_is_pure_model_without_socket_or_pygame_imports():
 
     assert "socket" not in imported
     assert "pygame" not in imported
+
+
+# ---- 玩家名称输入（主菜单统一，v1.4）----
+
+
+def test_player_name_defaults_empty_and_is_shared_by_host_and_join():
+    menu = MainMenu()
+    assert menu.name == ""
+    assert menu.name_editing is False
+    # 未填写名称时两个联机流程都不带 name。
+    menu.open(SCREEN_CREATE)
+    assert menu.confirm().name == ""
+    menu.back()
+    menu.open(SCREEN_JOIN)
+    menu.address = "10.0.0.2:9000"
+    assert menu.confirm().name == ""
+
+    menu.set_name("张三")
+    menu.open(SCREEN_CREATE)
+    assert menu.confirm().name == "张三"
+    menu.back()
+    menu.open(SCREEN_JOIN)
+    assert menu.confirm().name == "张三"
+
+
+def test_single_flow_does_not_carry_player_name():
+    menu = MainMenu()
+    menu.set_name("张三")
+    menu.open(SCREEN_SINGLE)
+
+    assert menu.confirm() == menu_module.MenuAction(ACTION_SINGLE, players=2)
+    assert menu.confirm().name == ""
+
+
+def test_clicking_name_row_edits_name_with_text_input():
+    menu = MainMenu()
+    click(menu, menu_module.name_rect())
+    assert menu.name_editing is True
+
+    menu_module.handle_text("张", menu)
+    menu_module.handle_text("三", menu)
+
+    assert menu.name == "张三"
+
+    click(menu, menu_module.name_rect())
+    assert menu.name_editing is False
+    # 结束编辑后再来的 TEXTINPUT 不写入。
+    menu_module.handle_text("四", menu)
+    assert menu.name == "张三"
+
+
+def test_text_input_is_ignored_outside_name_editor():
+    menu = MainMenu()
+
+    menu_module.handle_text("张", menu)
+
+    assert menu.name == ""
+    assert menu.error == ""
+
+
+def test_name_editor_backspace_and_enter_finish_editing():
+    menu = MainMenu()
+    click(menu, menu_module.name_rect())
+    menu_module.handle_text("张三", menu)
+
+    menu_module.handle_key("backspace", menu)
+    assert menu.name == "张"
+
+    menu_module.handle_key("enter", menu)
+    assert menu.name_editing is False
+    assert menu.name == "张"
+
+
+def test_name_over_limit_is_rejected_without_truncating():
+    menu = MainMenu()
+    limit = menu_module.MAX_NAME_LENGTH
+    menu.set_name("a" * limit)
+
+    with pytest.raises(MenuError, match="名称最多"):
+        menu.set_name("a" * (limit + 1))
+
+    click(menu, menu_module.name_rect())
+    menu_module.handle_text("中", menu)
+    assert len(menu.name) == limit
+    assert "名称最多" in menu.error
+
+
+def test_menu_render_shows_player_name_row():
+    menu = MainMenu()
+    menu.name = "张三"
+    canvas = RecordingCanvas()
+
+    menu_module.render(canvas, menu)
+
+    assert any("玩家名称" in text and "张三" in text for text in canvas.texts)
+    assert any("点击名称行编辑" in text for text in canvas.texts)
+
+
+def test_opening_another_screen_leaves_name_editor():
+    menu = MainMenu()
+    click(menu, menu_module.name_rect())
+
+    menu.open(SCREEN_CREATE)
+    assert menu.name_editing is False
+
+    menu.back()
+    click(menu, menu_module.name_rect())
+    menu.back()
+    assert menu.name_editing is False
+
+
+def test_name_editor_renders_blinking_caret():
+    menu = MainMenu()
+    click(menu, menu_module.name_rect())
+    menu_module.handle_text("张三", menu)
+
+    canvas = RecordingCanvas()
+    menu_module.render(canvas, menu)
+    assert any("玩家名称：张三|" in text for text in canvas.texts)
+
+    menu.caret_on = False
+    canvas = RecordingCanvas()
+    menu_module.render(canvas, menu)
+    assert any("玩家名称：张三" in text for text in canvas.texts)
+    assert not any("|" in text for text in canvas.texts)
+
+
+def test_empty_name_shows_placeholder_until_editing():
+    menu = MainMenu()
+    canvas = RecordingCanvas()
+    menu_module.render(canvas, menu)
+    assert any("留空则不发送名称" in text for text in canvas.texts)
+
+    click(menu, menu_module.name_rect())
+    canvas = RecordingCanvas()
+    menu_module.render(canvas, menu)
+    assert any("玩家名称：|" in text for text in canvas.texts)

@@ -203,12 +203,26 @@ def test_view_snapshot_exposes_seats_and_readiness():
     assert view["started"] is False
     assert view["can_start"] is True
     assert view["seats"] == [
-        {"seat": 1, "occupied": True, "ready": True},
-        {"seat": 2, "occupied": True, "ready": True},
-        {"seat": 3, "occupied": False, "ready": False},
+        {"seat": 1, "occupied": True, "ready": True, "name": None},
+        {"seat": 2, "occupied": True, "ready": True, "name": None},
+        {"seat": 3, "occupied": False, "ready": False, "name": None},
     ]
     assert view["missing_seats"] == [3]
     assert view["unready_seats"] == []
+
+
+def test_view_seats_carry_player_names():
+    """等待房间从 seats[].name 拿名称；没报名称与掉线后都是 None。"""
+    lobby = make_lobby(capacity=3)
+    lobby.join("host", name="甲")
+    lobby.join("b")
+
+    view = lobby.view()
+
+    assert [seat["name"] for seat in view["seats"]] == ["甲", None, None]
+
+    lobby.leave("host")
+    assert lobby.view()["seats"][0]["name"] is None
 
 
 def test_reserved_host_seat_is_only_assignable_by_claim():

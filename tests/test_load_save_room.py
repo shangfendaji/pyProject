@@ -7,6 +7,7 @@
 import socket
 import time
 
+from game import config
 from game import main as main_module
 from game import menu as menu_module
 from game import session as session_module
@@ -91,6 +92,27 @@ def join_room(server, name):
     return client, client.recv_until(is_type("broadcast"))
 
 
+def create_character(client, role, seat):
+    """准备阶段提交角色创建（报了名称的座位要先创建才能开局，spec 3.6）。
+
+    ``seat`` 用来只等本座位的 ``character_created``：别的座位创建也会广播同类型消息。
+    """
+    client.send(
+        {
+            "type": "create_character",
+            "role": role,
+            "attributes": dict(config.ROLES[role]["default_attributes"]),
+            "weapon": None,
+            "skills": [],
+            "spells": [],
+        }
+    )
+    return client.recv_until(
+        lambda message: message.get("type") == "character_created"
+        and message.get("seat") == seat
+    )
+
+
 def start_two_player_room(host, other):
     other.send({"type": "ready", "ready": True})
     host.recv_until(
@@ -112,8 +134,15 @@ def test_load_save_room_restores_character_by_name(tmp_path):
         other, other_welcome = join_room(server, "鲍勃")
 
         assert host_welcome["lobby"]["mode"] == MODE_LOAD
+        assert host_welcome["lobby"]["seats"][0]["name"] == "爱丽丝"
+        # 欢迎快照是各自连上那一刻的大厅状态：鲍勃加入前 seat 2 还没有名称。
+        assert host_welcome["lobby"]["seats"][1]["name"] is None
+        assert other_welcome["lobby"]["seats"][1]["name"] == "鲍勃"
         assert host_welcome["has_save"] is True
         assert other_welcome["has_save"] is False
+
+        # 读档房：命中存档的 seat 不用创建；没命名的鲍勃要自己创建。
+        assert create_character(other, "游侠", seat=2) is not None
 
         start_two_player_room(host, other)
         other.recv_until(is_type("started"))
@@ -149,6 +178,10 @@ def test_new_game_room_broadcasts_new_mode_and_keeps_created_characters(tmp_path
         assert host_welcome["lobby"]["mode"] == MODE_NEW
         assert host_welcome["has_save"] is False
         assert other_welcome["has_save"] is False
+
+        # 新开房：所有报了名称的座位都要创建角色（都不按存档恢复）。
+        assert create_character(host, "战士", seat=1) is not None
+        assert create_character(other, "游侠", seat=2) is not None
 
         start_two_player_room(host, other)
         other.recv_until(is_type("started"))

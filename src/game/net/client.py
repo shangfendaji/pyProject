@@ -18,6 +18,7 @@ READY = "ready"
 START = "start"
 HELLO = "hello"
 CLAIM_HOST = "claim_host"
+CREATE_CHARACTER = "create_character"
 DISCONNECT_REASON = "与 Host 的连接已断开，请重开本局"
 
 _RECV_SIZE = 4096
@@ -151,6 +152,25 @@ class Client:
         if event_id is not None:
             message["event_id"] = event_id
         self.send_message(message)
+
+    def send_create_character(self, role, attributes, weapon=None, skills=(),
+                              spells=()):
+        """准备阶段的角色创建：只发构筑内容。
+
+        座位由服务器按「连接 ↔ seat」推导、名称取大厅的「seat → name」，
+        消息里不重复带 ``seat`` / ``name``（协议见 spec 3.6）。``weapon`` 传
+        ``None`` 表示徒手。
+        """
+        self.send_message(
+            {
+                "type": CREATE_CHARACTER,
+                "role": role,
+                "attributes": dict(attributes),
+                "weapon": weapon,
+                "skills": list(skills),
+                "spells": list(spells),
+            }
+        )
 
     # ---- 接收 ----
 

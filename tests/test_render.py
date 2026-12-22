@@ -541,6 +541,30 @@ def test_lobby_render_shows_seat_names_prepare_state_and_buttons():
     )
 
 
+def test_lobby_card_prefers_name_from_lobby_snapshot_over_roster():
+    """竖卡标题优先用 lobby.seats[].name，覆盖对局快照里的默认角色名。"""
+    lobby = {
+        "type": "lobby",
+        "capacity": 2,
+        "started": False,
+        "can_start": False,
+        "seats": [
+            {"seat": 1, "occupied": True, "ready": True, "name": "张三"},
+            {"seat": 2, "occupied": True, "ready": False, "name": None},
+        ],
+    }
+    players = [{"seat": 1, "name": "玩家1"}]
+    canvas = RecordingCanvas()
+
+    render.render_lobby(canvas, lobby, players=players, your_seat=2)
+
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "张三" in texts
+    assert "玩家1" not in texts
+    # 没报名称的 seat 退回默认名「玩家N」（服务器按同一个名字建角色）。
+    assert "玩家2" in texts
+
+
 def test_lobby_notice_is_drawn_below_buttons_without_overlap():
     lobby = {
         "type": "lobby",

@@ -24,6 +24,8 @@ import secrets
 import socket
 import threading
 
+from game import config
+from game.character import PlayerCharacter
 from game.lobby import HOST_SEAT, MAX_PLAYERS, MIN_PLAYERS, Lobby, LobbyError
 from game.net import event_popup, protocol
 from game.save import SaveManager
@@ -39,6 +41,9 @@ READY = "ready"
 START = "start"
 HELLO = "hello"
 CLAIM_HOST = "claim_host"
+# v1.4 角色创建：客户端提交构筑，服务器广播「已创建」（spec 3.6）。
+CREATE_CHARACTER = "create_character"
+CHARACTER_CREATED = "character_created"
 LOBBY = "lobby"
 STARTED = "started"
 GAME_OVER = "game_over"
@@ -102,6 +107,8 @@ class Server:
         # _event_lock 的顺序；事件处理器先取 _state_lock 快照座位，再取 _event_lock。
         self._state_lock = threading.Lock()
         self._turn_lock = threading.Lock()
+        # 已创建角色的 seat → 职业：随座位释放一起清除（与准备状态同生命周期）。
+        self._created = {}
         # 事件弹窗：_event_settle 是 Host 掷骰的结算回调。
         self._event_lock = threading.Lock()
         self.event_popup = event_popup.EventPopup()
@@ -286,6 +293,9 @@ class Server:
         if kind == START:
             self._handle_start(conn)
             return
+        if kind == CREATE_CHARACTER:
+            self._handle_create_character(conn, message)
+            return
         if kind == event_popup.EVENT_CONFIRM:
             self._handle_event_confirm(conn, message)
             return
@@ -351,13 +361,18 @@ class Server:
                         f"角色 {len(getattr(self.session, 'players', []))} 人"
                     )
                 else:
-                    try:
-                        seats = self.lobby.start()
-                    except LobbyError as exc:
-                        error = str(exc)
+                    missing = self._uncreated_seats()
+                    if missing:
+                        # spec 3.6：未创建的座位不能开局（读档命中存档的座位算已就绪）。
+                        error = f"还有玩家未创建角色：seat {missing[0]}"
                     else:
-                        # 开局后、started 广播前把入房名称写回角色，快照即带新名字。
-                        self._apply_seat_names(seats)
+                        try:
+                            seats = self.lobby.start()
+                        except LobbyError as exc:
+                            error = str(exc)
+                        else:
+                            # 开局后、started 广播前把入房名称写回角色，快照即带新名字。
+                            self._apply_seat_names(seats)
             if error is None and self.load_save:
                 # 读档房：按名恢复角色也放在 _turn_lock 内，广播前完成替换。
                 self._restore_characters(seats)
@@ -372,17 +387,130 @@ class Server:
             }
         )
 
+    def _seat_name(self, seat):
+        """该 seat 的玩家名称：入房没报名称时补默认值「玩家N」。
+
+        名称既是竖卡标题、也是存档检索键，还是角色创建时写进角色的名字。
+        缺省名称会让该玩家连创建角色都做不了（3.6 要求消息不带 name、只能
+        取大厅里的名称），所以服务端统一兜底成「玩家N」——与地图默认角色名
+        一致，留空入房的体验和「报了一个默认名」相同。
+        """
+        return self.lobby.name_of(seat) or f"玩家{seat}"
+
     def _apply_seat_names(self, seats):
-        """把入房时报的名称写回对应 seat 的角色；没报名称的 seat 保持原名。"""
+        """把「seat → name」写回对应 seat 的角色（没报名称的写默认「玩家N」）。"""
         players = list(getattr(self.session, "players", []))
         for seat in seats:
-            name = self.lobby.name_of(seat)
-            if not name:
-                continue
+            name = self._seat_name(seat)
             for player in players:
                 if getattr(player, "seat", None) == seat:
                     player.name = name
                     break
+
+    # ---- 角色创建（v1.4，spec 3.2 / 3.6）----
+
+    def _handle_create_character(self, conn, message):
+        """准备阶段提交角色构筑：校验 → 替换该 seat 角色 → 广播 ``character_created``。
+
+        座位按「连接 ↔ seat」推导、名称取大厅的「seat → name」，消息里带的
+        ``seat`` / ``name`` 一概不看（与 intent 同一条隔离规则）。拒绝情形与
+        文案见 spec 3.6；出错只回该连接，状态不变。
+        """
+        error = None
+        role = None
+        with self._turn_lock:
+            with self._state_lock:
+                seat = self.lobby.seat_of(conn)
+                started = self.lobby.started
+                name = self._seat_name(seat) if seat is not None else None
+                created = seat is not None and seat in self._created
+                if seat is None:
+                    error = "请先加入房间（hello / claim_host）"
+                elif started:
+                    error = "对局已开始"
+                elif self.load_save and self._seat_has_save(seat):
+                    error = "该名称已有存档，无需创建"
+                elif created:
+                    error = "本座位已创建角色"
+                else:
+                    error, role = self._create_character(seat, name, message)
+        if error is not None:
+            self._send(conn, {"type": ERROR, "message": error})
+            return
+        self.broadcast(
+            {"type": CHARACTER_CREATED, "seat": seat, "role": role, "name": name}
+        )
+
+    def _create_character(self, seat, name, message):
+        """按 3.6 校验构筑并替换该 seat 的角色；返回 (错误文本, 职业)。
+
+        调用方需持有 ``_turn_lock``（与状态机结算串行）和 ``_state_lock``。
+        """
+        role = message.get("role")
+        if not isinstance(role, str) or role not in config.ROLES:
+            return f"未知职业：{role}", None
+        attributes = message.get("attributes")
+        if not isinstance(attributes, dict):
+            return "属性不合法：attributes 必须是对象", None
+        try:
+            PlayerCharacter.validate_attributes(attributes)
+        except ValueError as exc:
+            return str(exc), None
+        weapon = message.get("weapon")
+        if weapon is not None and (
+            not isinstance(weapon, str) or weapon not in config.WEAPONS
+        ):
+            return f"未知武器：{weapon}", None
+        for key, label, loader in (
+            ("skills", "技能", config.skills_for_role),
+            ("spells", "法术", config.spells_for_role),
+        ):
+            requested = message.get(key)
+            if requested is None:
+                requested = []
+            if not isinstance(requested, list):
+                return f"{label}须为数组", None
+            available = {entry["id"] for entry in loader(role)}
+            for ability_id in requested:
+                if ability_id not in available:
+                    return f"该职业没有{label}：{ability_id}", None
+
+        # 保留建局时的出生点；构造即满资源（HP/体力/魔力都是上限）。
+        player = PlayerCharacter(
+            name, role, seat, attributes=dict(attributes), weapon=weapon
+        )
+        for index, current in enumerate(list(self.session.players)):
+            if getattr(current, "seat", None) != seat:
+                continue
+            player.x, player.y = current.x, current.y
+            self.session.players[index] = player
+            break
+        # 会话按角色算过首回合移动力，替换角色后同步（与读档恢复同一处理）。
+        move_points = getattr(self.session, "move_points", None)
+        if isinstance(move_points, dict):
+            move_points[seat] = player.move
+        # 勾选的技能/法术随消息上送并校验；角色模型还没有这两个字段（角色模型票），
+        # 未落地前 combat / session 按职业全量可用项结算。
+        self._created[seat] = role
+        return None, role
+
+    def _uncreated_seats(self):
+        """占用但还没创建角色的 seat（调用方需持有 ``_state_lock``）。
+
+        读档房里本连接名称命中存档的 seat 算已就绪（开局按名恢复，spec 3.5）。
+        没报名称的座位不阻塞开局：这类座位不参与名称相关的校验（默认角色直接
+        入场），但等待房间仍会给它展示创建入口，玩家愿意也可以先建好。
+        """
+        missing = []
+        for seat in self.lobby.occupied_seats:
+            if not self.lobby.name_of(seat):
+                continue
+            if seat in self._created:
+                continue
+            if self.load_save and self._seat_has_save(seat):
+                continue
+            missing.append(seat)
+        return missing
 
     @property
     def room_mode(self):
@@ -406,10 +534,10 @@ class Server:
             seat = getattr(player, "seat", None)
             if seat not in seats:
                 continue
-            name = self.lobby.name_of(seat)
-            if not name:
+            # 没报名称的座位不会命中存档（默认名「玩家N」只用于展示与新建）。
+            if not self.lobby.name_of(seat):
                 continue
-            saved = manager.find_by_name(name)
+            saved = manager.find_by_name(self._seat_name(seat))
             if saved is None:
                 continue
             saved.seat = seat
@@ -426,19 +554,31 @@ class Server:
                 move_points[seat] = saved.move
 
     def _seat_has_save(self, seat):
-        """本连接名称在存档中是否存在（只有读档房会查存档）。"""
+        """该 seat 的玩家名称在存档中是否存在（只有读档房会查存档）。
+
+        没报名称的座位按「没命中存档」处理：默认名只用于展示与新建，
+        不去旧存档里翻「玩家N」。
+        """
         if not self.load_save or seat is None:
             return False
-        name = self.lobby.name_of(seat)
-        if not name:
+        if not self.lobby.name_of(seat):
             return False
-        return self._save_manager().find_by_name(name) is not None
+        return self._save_manager().find_by_name(self._seat_name(seat)) is not None
 
     def _lobby_view(self):
-        """大厅视图 + 房间模式：读档房让等待房间/角色创建知道是否恢复角色。"""
+        """大厅视图 + 房间模式 + 每个座位的角色创建状态。
+
+        ``seats[].created``：已收到 ``character_created``（spec 3.6 的唯一事实源）；
+        ``seats[].has_save``：读档房里该名称能按名恢复，等待房间据此显示
+        「待创建 / 已创建 / 已恢复」三态。
+        """
         with self._state_lock:
             view = self.lobby.view()
+            created = dict(self._created)
         view["mode"] = self.room_mode
+        for entry in view["seats"]:
+            entry["created"] = entry["seat"] in created
+            entry["has_save"] = self._seat_has_save(entry["seat"])
         return view
 
     def _lobby_message(self):
@@ -585,6 +725,9 @@ class Server:
                 return
             self._clients.remove(conn)
             seat = self.lobby.leave(conn)
+            if seat is not None:
+                # 创建状态与准备状态同生命周期：座位释放就清除。
+                self._created.pop(seat, None)
             changed = seat is not None
             host_left = seat == HOST_SEAT
         self._close_socket(conn)

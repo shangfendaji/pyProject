@@ -55,6 +55,9 @@ class EventResult:
     critical: str | None = None
     dc: int | None = None
     modifier: int | None = None
+    # 判定结论与检定属性：结果弹窗直接展示，客户端不自行判定（spec 3.4）。
+    success: bool | None = None
+    attribute: str | None = None
 
 
 class EventEngine:
@@ -375,6 +378,9 @@ class EventEngine:
             critical=critical,
             dc=dc,
             modifier=mod,
+            success=success,
+            # 旧事件数据的派生字段名（attack 等）不适合直接展示，只保留六大属性。
+            attribute=attr if isinstance(attr, str) and attr in config.ATTRIBUTES else None,
         )
 
     # ---- 便捷查询 ----

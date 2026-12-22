@@ -140,7 +140,7 @@ def test_run_ui_stops_sending_input_after_disconnect():
             self.sent = []
             created["client"] = self
 
-        def connect(self, claim_token=None):
+        def connect(self, claim_token=None, name=None):
             pass
 
         def send_intent(self, intent):
@@ -175,7 +175,7 @@ def test_run_online_ui_connects_with_injected_client(capsys):
             self.closed = False
             created["client"] = self
 
-        def connect(self, claim_token=None):
+        def connect(self, claim_token=None, name=None):
             self.on_broadcast(view)
 
         def send_intent(self, intent):
@@ -201,7 +201,7 @@ def test_run_online_ui_reports_connection_failure(capsys):
         def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
             pass
 
-        def connect(self, claim_token=None):
+        def connect(self, claim_token=None, name=None):
             raise OSError("拒绝连接")
 
     joined = main_module.run_online_ui(
@@ -222,7 +222,7 @@ class LobbyClient:
         self.prepare_flags = []
         self.starts = 0
 
-    def connect(self, claim_token=None):
+    def connect(self, claim_token=None, name=None):
         pass
 
     def send_ready(self, ready=True):
@@ -239,13 +239,20 @@ class LobbyClient:
 
 
 def make_lobby_view(capacity=2, can_start=False):
+    # 座位默认「已创建角色」：这些用例测的是等待房间本身，不测角色创建页。
     return {
         "type": "lobby",
         "capacity": capacity,
         "started": False,
         "can_start": can_start,
         "seats": [
-            {"seat": seat, "occupied": seat <= capacity, "ready": seat == 1}
+            {
+                "seat": seat,
+                "occupied": seat <= capacity,
+                "ready": seat == 1,
+                "created": seat <= capacity,
+                "has_save": False,
+            }
             for seat in range(1, capacity + 1)
         ],
     }
@@ -489,6 +496,48 @@ def test_run_menu_returns_none_when_frames_run_out():
     pump = scripted_pump([])
 
     assert main_module.run_menu(pump=pump, frames=3) is None
+
+
+def test_run_menu_collects_player_name_via_text_input():
+    """名称经 TEXTINPUT 输入（中文），并随创建房间的 MenuAction 带出。"""
+    pump = scripted_pump(
+        [
+            [
+                click_event(menu_module.name_rect()),
+                pygame.event.Event(pygame.TEXTINPUT, text="张三"),
+                key_event(pygame.K_RETURN, "\r"),
+                click_event(menu_module.button_rects()[menu_module.SCREEN_CREATE]),
+            ],
+            [click_event(menu_module.confirm_rect())],
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(
+        menu_module.ACTION_HOST,
+        players=2,
+        port=menu_module.DEFAULT_PORT,
+        name="张三",
+    )
+
+
+def test_escape_in_name_editor_stops_editing_instead_of_quitting():
+    pump = scripted_pump(
+        [
+            [click_event(menu_module.name_rect()), key_event(pygame.K_ESCAPE)],
+            [
+                click_event(
+                    menu_module.button_rects()[menu_module.SCREEN_SINGLE]
+                ),
+                click_event(menu_module.confirm_rect()),
+            ],
+        ]
+    )
+
+    action = main_module.run_menu(pump=pump, frames=10)
+
+    assert action == menu_module.MenuAction(menu_module.ACTION_SINGLE, players=2)
 
 
 # ---- 结束页 to_menu 返回主菜单（issue #44）----

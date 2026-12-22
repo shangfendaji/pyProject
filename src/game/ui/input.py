@@ -9,6 +9,7 @@ from __future__ import annotations
 from game import config
 from game import session as session_module
 from game.lobby import HOST_SEAT
+from game.ui import popup as ui_popup
 from game.ui import render
 
 DIRECTION_DELTAS = {
@@ -383,16 +384,104 @@ def handle_lobby_click(position, lobby, *, layout=None, your_seat=None):
     x, y = position
     if _inside(layout.copy_rect, x, y):
         return {"type": "ui", "action": "copy_room"}
-    if _inside(layout.prepare_rect, x, y):
-        seat = render.lobby_seat(lobby, your_seat)
-        if seat is None:
-            return None
-        if your_seat == HOST_SEAT:
-            # Host 始终准备，不能取消。
-            return None
-        return {"type": "ready", "ready": not seat.get("ready")}
-    if _inside(layout.start_rect, x, y):
-        if your_seat == HOST_SEAT and lobby.get("can_start"):
+    # 底部只有一个居中按钮：Host 是「开始游戏」，其他人是「准备 / 取消」。
+    if your_seat == HOST_SEAT:
+        if _inside(layout.start_rect, x, y) and render.lobby_can_start(lobby):
             return {"type": "start"}
+    elif _inside(layout.prepare_rect, x, y):
+        seat = render.lobby_seat(lobby, your_seat)
+        if seat is not None:
+            return {"type": "ready", "ready": not seat.get("ready")}
+    # 自己「待创建」的竖卡：点一下重新打开角色创建界面（「返回」后可再进来）。
+    for index, entry in enumerate(lobby.get("seats", [])):
+        if entry.get("seat") != your_seat:
+            continue
+        if render.lobby_creation_state(entry) != render.CREATION_PENDING:
+            return None
+        if _inside(render.lobby_card_rect(index, layout), x, y):
+            return {"type": "ui", "action": "open_creation"}
         return None
+    return None
+
+
+# ---- 角色创建界面输入 ----
+
+
+def handle_create_click(position, draft, *, layout=None):
+    """角色创建界面的点击 → 纯界面动作 / 「提交创建」。
+
+    只做「点在哪 → 哪个动作」的翻译，改草稿与发消息由控制器执行；
+    属性 ± 的越界与点数不足由草稿自己拒绝（``CharacterDraft.adjust``）。
+    """
+    if layout is None:
+        layout = render.make_create_layout(draft)
+    x, y = position
+    for attribute, minus_rect, plus_rect in layout.rows:
+        if _inside(minus_rect, x, y):
+            return {
+                "type": "ui", "action": "create_adjust",
+                "attribute": attribute, "delta": -1,
+            }
+        if _inside(plus_rect, x, y):
+            return {
+                "type": "ui", "action": "create_adjust",
+                "attribute": attribute, "delta": 1,
+            }
+    for role, rect in layout.role_rects:
+        if _inside(rect, x, y):
+            return {"type": "ui", "action": "create_role", "role": role}
+    for entry, rect in layout.skill_rows:
+        if _inside(rect, x, y):
+            return {
+                "type": "ui", "action": "create_toggle_skill",
+                "skill_id": entry["id"],
+            }
+    for entry, rect in layout.spell_rows:
+        if _inside(rect, x, y):
+            return {
+                "type": "ui", "action": "create_toggle_spell",
+                "spell_id": entry["id"],
+            }
+    if _inside(layout.back_rect, x, y):
+        return {"type": "ui", "action": "create_back"}
+    if _inside(layout.confirm_rect, x, y):
+        return {"type": "create_character"}
+    return None
+
+
+# ---- 事件弹窗输入 ----
+
+
+def handle_popup_click(position, popup, *, layout=None, your_seat=None):
+    """事件弹窗点击：描述态触发者点「确定（掷骰）」，结果态所有人点「确定」。
+
+    只翻译按钮点击；可点性由 `game.ui.popup.can_confirm / can_ack` 判定，
+    真正的掷骰 / 关闭由控制器执行（单机走状态机，联机发消息）。
+    """
+    if not popup:
+        return None
+    if layout is None:
+        layout = render.make_popup_layout(popup)
+    x, y = position
+    if not _inside(layout.button_rect, x, y):
+        return None
+    if popup.get("state") == ui_popup.POPUP_PROMPT:
+        if not ui_popup.can_confirm(popup, your_seat):
+            return None
+        return {"type": "ui", "action": "event_confirm"}
+    if popup.get("state") == ui_popup.POPUP_RESULT:
+        return {"type": "ui", "action": "event_ack"}
+    return None
+
+
+def handle_popup_key(key, popup, *, your_seat=None):
+    """Enter / 空格 = 点当前可用的弹窗按钮；其余按键不产生意图。"""
+    if not isinstance(key, str) or not popup:
+        return None
+    if key.lower() not in ("enter", "return", "space"):
+        return None
+    if popup.get("state") == ui_popup.POPUP_RESULT:
+        return {"type": "ui", "action": "event_ack"}
+    if ui_popup.can_confirm(popup, your_seat):
+        return {"type": "ui", "action": "event_confirm"}
     return None

@@ -133,6 +133,18 @@ class PlayerCharacter:
             return 3
         return 4
 
+    @classmethod
+    def preview_stats(cls, role: str, attributes: dict[str, int]) -> dict[str, int]:
+        """按职业加值与当前属性算派生值，不校验 33 点是否分配完。
+
+        角色创建界面在属性分配途中就要实时显示 HP / AC / 移动 / 命中 / 伤害 /
+        体力 / 魔力，此时属性多半还没分配完（``validate_attributes`` 不通过），
+        所以另开这个只读入口，派生公式仍只有 ``_derive_stats`` 一份。
+        """
+        if role not in config.ROLES:
+            raise ValueError(f"未知职业：{role}，可选：{list(config.ROLES)}")
+        return cls._derive_stats(attributes, config.ROLES[role])
+
     @staticmethod
     def _derive_stats(attributes: dict[str, int], tmpl: dict) -> dict[str, int]:
         """按 DnD 公式从六大属性派生全部战斗数值（构造与反序列化共用）。

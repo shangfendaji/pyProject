@@ -220,7 +220,10 @@ def test_seat_frees_when_player_leaves_lobby_and_host_ends_game():
         second.close()
         freed = wait_after(host_rec, index, is_lobby(lambda m: 2 in m["missing_seats"]))
         assert freed is not None
-        assert seat_of(freed, 2) == {"seat": 2, "occupied": False, "ready": False}
+        assert seat_of(freed, 2) == {
+            "seat": 2, "occupied": False, "ready": False, "name": None,
+            "created": False, "has_save": False,
+        }
         assert freed["can_start"] is False
         assert seat_of(freed, 3)["occupied"] is True
 

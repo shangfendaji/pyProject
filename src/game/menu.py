@@ -1,6 +1,8 @@
 """主菜单状态机（纯模型，不依赖 pygame / socket）。
 
 无参数启动时先进入主菜单：标题 + 三个按钮（单机对局 / 创建房间 / 加入房间）。
+主菜单页另有「玩家名称」输入行，创建房间与加入房间共用这一个名称（随入房握手
+`hello` / `claim_host` 发给服务器，留空则不发送）；单机流程不使用名称。
 每个流程有自己的参数页——单机选 1–4 人、创建房间选 2–4 人与端口（默认
 8765，可留空）、加入房间填 ``ip[:port]``。渲染与输入都以最小画布 / 字符串
 按键为端口，可在无显示器环境下测试；pygame 适配在入口接线（#41）里做。
@@ -14,6 +16,9 @@ from game import config
 from game.ui.theme import DEFAULT_THEME, active_theme
 
 DEFAULT_PORT = 8765
+
+# 玩家名称上限（与服务器 `MAX_NAME_LENGTH` 一致；超长就地拒绝、不截断）。
+MAX_NAME_LENGTH = 32
 
 # 窗口尺寸与布局常量（渲染与点击命中共用）。
 WIDTH = 720
@@ -29,6 +34,8 @@ OPTION_GAP = 56
 MODE_TOP = 338
 MODE_H = 44
 MODE_GAP = 16
+NAME_TOP = 384
+NAME_H = 40
 CONFIRM_Y = 430
 CONFIRM_W = 160
 CONFIRM_H = 44
@@ -81,6 +88,7 @@ class MenuAction:
     host: str = ""
     port: int = DEFAULT_PORT
     load_save: bool = False
+    name: str = ""
 
 
 def parse_address(text, default_port=DEFAULT_PORT):
@@ -111,6 +119,11 @@ class MainMenu:
         self.port_text = str(DEFAULT_PORT)
         self.address = ""
         self.load_save = False
+        # 主菜单页统一输入的玩家名称（创建 / 加入共用，单机不用）。
+        self.name = ""
+        self.name_editing = False
+        # 编辑态光标闪烁开关：由入口每帧按时间翻转，纯模型默认常亮。
+        self.caret_on = True
         self.error = ""
 
     # ---- 页面切换 ----
@@ -119,6 +132,7 @@ class MainMenu:
         if screen not in SCREEN_TITLES:
             raise MenuError(f"未知菜单页：{screen}")
         self.screen = screen
+        self.name_editing = False
         self.error = ""
         if screen == SCREEN_SINGLE:
             self.players = min(max(self.players, 1), 4)
@@ -127,6 +141,7 @@ class MainMenu:
 
     def back(self):
         self.screen = SCREEN_MENU
+        self.name_editing = False
         self.error = ""
 
     # ---- 参数 ----
@@ -143,6 +158,24 @@ class MainMenu:
         self.load_save = bool(load_save)
         self.error = ""
 
+    def set_name(self, text):
+        """主菜单页：整体设置玩家名称（超过上限抛 MenuError，不截断）。"""
+        text = str(text)
+        if len(text) > MAX_NAME_LENGTH:
+            raise MenuError(f"名称最多 {MAX_NAME_LENGTH} 个字符")
+        self.name = text
+        self.error = ""
+
+    def append_name(self, text):
+        """追加名称文本（中文整段也一次追加）；超长只提示不回退已输入内容。"""
+        if not text:
+            return
+        if len(self.name) + len(text) > MAX_NAME_LENGTH:
+            self.error = f"名称最多 {MAX_NAME_LENGTH} 个字符"
+            return
+        self.name += text
+        self.error = ""
+
     def port_value(self):
         text = self.port_text.strip()
         if not text:
@@ -156,8 +189,12 @@ class MainMenu:
         return value
 
     def append_char(self, char):
-        """在创建房间页输入端口、在加入房间页输入地址。"""
+        """主菜单页编辑名称、创建房间页输入端口、加入房间页输入地址。"""
         if len(char) != 1:
+            return
+        if self.screen == SCREEN_MENU:
+            if self.name_editing:
+                self.append_name(char)
             return
         if self.screen == SCREEN_CREATE:
             self.port_text = (self.port_text + char)[:5]
@@ -168,6 +205,11 @@ class MainMenu:
         self.error = ""
 
     def backspace(self):
+        if self.screen == SCREEN_MENU:
+            if self.name_editing:
+                self.name = self.name[:-1]
+                self.error = ""
+            return
         if self.screen == SCREEN_CREATE:
             self.port_text = self.port_text[:-1]
         elif self.screen == SCREEN_JOIN:
@@ -190,9 +232,10 @@ class MainMenu:
                 players=self.players,
                 port=self.port_value(),
                 load_save=self.load_save,
+                name=self.name,
             )
         host, port = parse_address(self.address)
-        return MenuAction(ACTION_JOIN, host=host, port=port)
+        return MenuAction(ACTION_JOIN, host=host, port=port, name=self.name)
 
 
 # ---- 布局（渲染与点击共用）----
@@ -216,6 +259,11 @@ def mode_rects():
         load_save: (BUTTON_X + index * (width + MODE_GAP), MODE_TOP, width, MODE_H)
         for index, (load_save, _) in enumerate(MODE_OPTIONS)
     }
+
+
+def name_rect():
+    """主菜单页「玩家名称」输入行的矩形（创建房间与加入房间共用）。"""
+    return (BUTTON_X, NAME_TOP, BUTTON_W, NAME_H)
 
 
 def confirm_rect():
@@ -257,6 +305,16 @@ def render(canvas, menu):
             x, y, w, h = button_rects()[key]
             canvas.rect(x, y, w, h, theme.button, theme.text)
             canvas.text(x + 130, y + 12, label, theme.text, size=22)
+        x, y, w, h = name_rect()
+        fill = theme.selected if menu.name_editing else theme.button
+        canvas.rect(x, y, w, h, fill, theme.text)
+        # 编辑态在名称末尾追加一条竖线当光标（闪烁由 caret_on 控制）。
+        caret = "|" if menu.name_editing and menu.caret_on else ""
+        shown = f"{menu.name}{caret}" or "（留空则不发送名称）"
+        canvas.text(x + 12, y + 10, f"玩家名称：{shown}", theme.text, size=18)
+        canvas.text(
+            MARGIN, y + h + 6, "点击名称行编辑，回车结束输入", theme.muted, size=14
+        )
         # 开局失败后重开菜单时，把上一轮的错误留在首页底部。
         if menu.error:
             _draw_error(canvas, menu.error, theme)
@@ -309,6 +367,9 @@ def handle_click(position, menu):
     """点击 → 页面切换或 MenuAction；只改菜单自身状态，不启动对局。"""
     x, y = position
     if menu.screen == SCREEN_MENU:
+        if _inside(name_rect(), x, y):
+            menu.name_editing = not menu.name_editing
+            return None
         for key, _ in MENU_BUTTONS:
             if _inside(button_rects()[key], x, y):
                 menu.open(key)
@@ -336,6 +397,14 @@ def handle_key(key, menu):
     if not isinstance(key, str):
         return None
     key = key.lower()
+    if menu.screen == SCREEN_MENU and menu.name_editing:
+        # 名称编辑态：字符统一由 TEXTINPUT 走 handle_text（支持中文），
+        # 这里只处理退格与结束编辑，避免同一个字符被收两次。
+        if key == "backspace":
+            menu.backspace()
+        elif key in ("enter", "return", "escape"):
+            menu.name_editing = False
+        return None
     if key == "escape":
         menu.back()
         return None
@@ -348,6 +417,15 @@ def handle_key(key, menu):
         return None
     if len(key) == 1:
         menu.append_char(key)
+    return None
+
+
+def handle_text(text, menu):
+    """pygame TEXTINPUT → 名称输入；中文经 IME 组字后整段追加。"""
+    if not isinstance(text, str) or not text:
+        return None
+    if menu.screen == SCREEN_MENU and menu.name_editing:
+        menu.append_name(text)
     return None
 
 

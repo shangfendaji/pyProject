@@ -7,6 +7,7 @@
 import socket
 import time
 
+from game import config
 from game import session as session_module
 from game.character import PlayerCharacter
 from game.net import protocol
@@ -96,6 +97,28 @@ def lobby_of(client, predicate=None):
     return client.recv_until(match)
 
 
+def create_character(client, role="战士", seat=None, skills=(), spells=()):
+    """准备阶段提交角色创建并等 ``character_created``（v1.4 spec 3.6）。
+
+    报了名称的座位必须先创建才能开局，名称相关的用例都要走这一步。
+    ``seat`` 用来只等本座位的广播——别的座位创建也会广播同类型消息。
+    """
+    client.send_message(
+        {
+            "type": "create_character",
+            "role": role,
+            "attributes": dict(config.ROLES[role]["default_attributes"]),
+            "weapon": None,
+            "skills": list(skills),
+            "spells": list(spells),
+        }
+    )
+    return client.recv_until(
+        lambda message: message.get("type") == "character_created"
+        and (seat is None or message.get("seat") == seat)
+    )
+
+
 def test_ready_broadcasts_lobby_state_and_enables_start():
     server = Server(make_session(), port=0).start()
     try:
@@ -114,7 +137,10 @@ def test_ready_broadcasts_lobby_state_and_enables_start():
         )
         assert ready["can_start"] is True
         assert ready["unready_seats"] == []
-        assert ready["seats"][0] == {"seat": 1, "occupied": True, "ready": True}
+        assert ready["seats"][0] == {
+            "seat": 1, "occupied": True, "ready": True, "name": None,
+            "created": False, "has_save": False,
+        }
     finally:
         server.stop()
 
@@ -201,6 +227,9 @@ def test_start_writes_join_names_into_characters():
         welcome(second)
         second.send_ready()
         lobby_of(first, lambda message: message["can_start"] is True)
+        # 报了名称的座位要先创建角色才能开局（v1.4 spec 3.6）。
+        assert create_character(first, seat=1) is not None
+        assert create_character(second, seat=2) is not None
 
         first.send_start()
 
@@ -287,6 +316,8 @@ def test_host_claim_name_is_written_to_host_character():
         welcome(guest)
         guest.send_ready()
         lobby_of(host, lambda message: message["can_start"] is True)
+        assert create_character(host, seat=1) is not None
+        assert create_character(guest, seat=2) is not None
 
         host.send_start()
 
@@ -329,7 +360,10 @@ def test_disconnect_clears_seat_and_ready_state():
         after = lobby_of(
             first, lambda message: 2 in message["missing_seats"]
         )
-        assert after["seats"][1] == {"seat": 2, "occupied": False, "ready": False}
+        assert after["seats"][1] == {
+            "seat": 2, "occupied": False, "ready": False, "name": None,
+            "created": False, "has_save": False,
+        }
         assert after["can_start"] is False
         assert after["seats"][0]["ready"] is True
     finally:
