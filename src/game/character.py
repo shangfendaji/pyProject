@@ -158,7 +158,46 @@ class PlayerCharacter:
         }
 
     # ---- 体力 / 魔力 ----
-    # 仅持有字段与上限；消耗/恢复结算由谢诗祺在 combat/session 层实现。
+    # 角色只提供原子的消耗/恢复操作；何时消耗由 combat 层决定、
+    # 何时恢复由 session 的回合轮转决定。
+
+    def spend_stamina(self, amount: int) -> None:
+        """消耗体力；不足时抛 ValueError（combat 层转成 CombatError）。"""
+        if amount < 0:
+            raise ValueError("消耗量不能为负")
+        if self.stamina < amount:
+            raise ValueError(f"体力不足：需要 {amount}，当前 {self.stamina}")
+        self.stamina -= amount
+
+    def spend_mana(self, amount: int) -> None:
+        """消耗魔力；不足时抛 ValueError（combat 层转成 CombatError）。"""
+        if amount < 0:
+            raise ValueError("消耗量不能为负")
+        if self.mana < amount:
+            raise ValueError(f"魔力不足：需要 {amount}，当前 {self.mana}")
+        self.mana -= amount
+
+    def restore_stamina(self, amount: int) -> int:
+        """恢复体力（不超过上限），返回实际恢复量。"""
+        amount = max(0, amount)
+        actual = min(amount, self.max_stamina - self.stamina)
+        self.stamina += actual
+        return actual
+
+    def restore_mana(self, amount: int) -> int:
+        """恢复魔力（不超过上限），返回实际恢复量。"""
+        amount = max(0, amount)
+        actual = min(amount, self.max_mana - self.mana)
+        self.mana += actual
+        return actual
+
+    def stamina_regen(self) -> int:
+        """每回合体力恢复量：力量//4 + 1（v1.4 spec）。"""
+        return self.attributes["力量"] // 4 + 1
+
+    def mana_regen(self) -> int:
+        """每回合魔力恢复量：1（v1.4 spec）。"""
+        return 1
 
     # ---- 武器接口 ----
 

@@ -9,6 +9,8 @@
 命中/伤害/敌人 AI 等战斗结算通过 resolver 注入（见 docs/specs/shangfendaji/网络与主循环.md）。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from game import config
@@ -76,6 +78,9 @@ class GameSession:
         # 移动力与事件消耗由状态机持有，不写进 PlayerCharacter 的持久字段。
         self.move_points = {}
         self.consumed_events = set()
+
+        # v1.4 两段式检定：check 事件触发后停在这里，等触发者 confirm_check。
+        self.pending_check = None
 
         # v1.3 撤离过关：从 cells.markers 提取撤离点坐标集合。
         self.exit_points: set[tuple[int, int]] = {
@@ -157,7 +162,16 @@ class GameSession:
         )
 
     def _start_turn(self):
-        """回合开始：重置当前玩家的移动力，并清除本回合已行动标志。"""
+        """回合开始：恢复体力/魔力、重置当前玩家的移动力、清除已行动标志。"""
+        self.acted = False
+        player = self._current_player()
+        if player is not None:
+            player.restore_stamina(player.stamina_regen())
+            player.restore_mana(player.mana_regen())
+            self.move_points[player.seat] = player.move
+
+    def _reset_move_only(self):
+        """延续同一玩家的回合（如战斗结束回到探索）：只重置移动力，不重复恢复资源。"""
         self.acted = False
         player = self._current_player()
         if player is not None:
@@ -177,6 +191,11 @@ class GameSession:
 
     def _step_explore(self, intent):
         kind = intent.get("type")
+        # 两段式检定中间态：只有触发者的「确认」能推进，其余指令一律拒绝。
+        if self.pending_check is not None:
+            if kind == "action" and intent.get("action") == "confirm_check":
+                return self._handle_confirm_check()
+            raise SessionError("有检定等待确认，请先确认")
         if kind == "move":
             return self._handle_move(intent)
         if kind == "action":
@@ -188,11 +207,17 @@ class GameSession:
     def _handle_action(self, intent):
         player = self._require_current_player()
         action = intent.get("action")
+        if action == "confirm_check":
+            return self._handle_confirm_check()
         if action == "investigate":
             return self._handle_investigate(player)
         if action in ("heal", "revive"):
             return self._handle_resolve(
                 player, action, intent.get("target"), self._finish_turn
+            )
+        if action in ("skill", "spell"):
+            return self._handle_use_ability(
+                player, action, intent, self._finish_turn
             )
         if action == "evacuate":
             return self._handle_evacuate(player)
@@ -209,6 +234,20 @@ class GameSession:
             raise SessionError(f"调查点已调查过：{cell.event_id}")
         if self.event_engine is None:
             raise SessionError("事件引擎未接入")
+
+        # 两段式检定：check 事件先进入待确认中间态，不掷骰也不标记消耗。
+        is_check = getattr(self.event_engine, "is_check", None)
+        if callable(is_check) and is_check(cell.event_id):
+            self.pending_check = {
+                "event_id": cell.event_id,
+                "trigger_seat": player.seat,
+                "position": position,
+            }
+            title = self.event_engine.get(cell.event_id).get("title", cell.event_id)
+            return self._broadcast([
+                f"{player.name} 调查了 {position}",
+                f"「{title}」需要检定，等待 {player.name} 确认…",
+            ])
 
         result = self.event_engine.run(
             cell.event_id,
@@ -230,6 +269,79 @@ class GameSession:
                 log.append("进入战斗阶段")
                 return self._broadcast(log)
         return self._finish_turn(log)
+
+    def _handle_confirm_check(self):
+        """两段式检定第二段：触发者确认后掷骰并结算，然后结束回合。
+
+        第一段只记录 pending_check（不掷骰、不标记 consumed）；这里才真正
+        调用事件引擎，因此「触发者未确认前不掷骰」在模型层可验证。
+        """
+        pending = self.pending_check
+        if pending is None:
+            raise SessionError("当前没有等待确认的检定")
+        if self.event_engine is None:
+            raise SessionError("事件引擎未接入")
+        player = self._require_current_player()
+        if player.seat != pending["trigger_seat"]:
+            raise SessionError(
+                f"只有触发者可以确认检定：seat {pending['trigger_seat']}"
+            )
+
+        self.pending_check = None
+        result = self.event_engine.run(
+            pending["event_id"],
+            trigger=player,
+            party=self.players,
+            consumed=self.consumed_events,
+        )
+        log = [f"{player.name} 确认了检定"]
+        if result is not None:
+            if result.critical:
+                log.append(f"{result.critical}（d20={result.natural}）")
+            if result.message:
+                log.append(result.message)
+        return self._finish_turn(log)
+
+    def _handle_use_ability(self, player, action, intent, finish):
+        """使用技能/法术：解析目标 → resolver 结算 → 消耗本次行动。
+
+        伤害类必须指定 `target`（敌人下标，仅战斗阶段）；治疗类用
+        `target_seat` 指定队友；`target_self` 条目（如「回气」）忽略目标。
+        """
+        if self.resolver is None:
+            raise SessionError("战斗结算未接入")
+        key = "skill_id" if action == "skill" else "spell_id"
+        ability_id = intent.get(key)
+        if not ability_id:
+            raise SessionError(f"{action} 需要指定技能/法术 id")
+        entry = config.ability_entry(action, ability_id)
+        label = "技能" if action == "skill" else "法术"
+        if entry is None:
+            raise SessionError(f"未知{label}：{ability_id}")
+
+        if entry.get("target_self"):
+            target = player
+        elif entry["kind"] == "damage":
+            if self.phase != PHASE_COMBAT:
+                raise SessionError("探索阶段没有可攻击的敌人")
+            target = self._enemy_by_index(intent.get("target"))
+        else:
+            seat = intent.get("target_seat")
+            target = self._player_by_seat(seat)
+            if target is None:
+                raise SessionError(f"{label}需要指定目标队友：{seat}")
+            if target.evacuated:
+                raise SessionError(f"目标已撤离：{seat}")
+
+        try:
+            detail = self.resolver.resolve(action, player, target, ability_id)
+        except CombatError as exc:
+            # 与 attack 一致：resolver 的非法操作转成状态机的统一错误通道。
+            raise SessionError(str(exc)) from exc
+        log = [f"{player.name} 使用了{label} {entry['name']}"]
+        if isinstance(detail, dict) and detail.get("log"):
+            log.extend(detail["log"])
+        return finish(log)
 
     def _handle_evacuate(self, player):
         """v1.3 撤离行动：玩家在撤离点格 + Boss 已击败 → 标记 evacuated。
@@ -481,6 +593,10 @@ class GameSession:
                 return self._handle_resolve(
                     player, action, intent.get("target"), self._mark_acted
                 )
+            if action in ("skill", "spell"):
+                return self._handle_use_ability(
+                    player, action, intent, self._mark_acted
+                )
             raise SessionError(f"未知行动：{action}")
         if kind == "end_turn":
             player = self._require_current_player()
@@ -671,7 +787,8 @@ class GameSession:
         active = self._active_seats()
         if self.current_seat not in active:
             self.current_seat = min(active, default=None)
-        self._start_turn()
+        # 同一玩家的回合延续，不重复恢复体力/魔力。
+        self._reset_move_only()
         return True
 
     def _enemy_by_index(self, index):
@@ -768,6 +885,9 @@ class GameSession:
             "outcome": self.outcome,
             "boss_defeated": self.boss_defeated,
             "next_chapter": self.next_chapter,
+            "pending_check": (
+                dict(self.pending_check) if self.pending_check else None
+            ),
             "players": [self._player_view(player) for player in self.players],
             "enemies": [
                 self._enemy_view(index, enemy)
@@ -801,6 +921,10 @@ class GameSession:
             "pos": list(self._position(player)) if not player.evacuated else None,
             "hp": player.hp,
             "max_hp": player.max_hp,
+            "stamina": player.stamina,
+            "max_stamina": player.max_stamina,
+            "mana": player.mana,
+            "max_mana": player.max_mana,
             "move_points": self.move_points.get(player.seat, 0),
             "downed": player.down,
             "evacuated": player.evacuated,

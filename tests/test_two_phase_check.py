@@ -1,0 +1,183 @@
+"""v1.4 两段式 check 事件测试。
+
+覆盖 spec 验收标准 4：check 事件触发后不立即掷骰，触发者发「确定」才掷；
+自然 20 大成功效果翻倍、自然 1 大失败惩罚翻倍，且都无视修正。
+使用真实 EventEngine 读取 data/events/chapter1.json 的 E_004 石碑事件。
+"""
+
+import pytest
+
+from game.board import Cell
+from game.character import PlayerCharacter
+from game.event import EventEngine
+from game.session import GameSession, SessionError
+
+CHECK_EVENT_ID = "E_004"   # 古老石碑：dc 12，成功 +6 HP，失败 -2 HP
+
+
+class FixedRng:
+    """按脚本顺序返回 randint，并记录调用次数。"""
+
+    def __init__(self, *values):
+        self.values = list(values)
+        self.calls = 0
+
+    def randint(self, a, b):
+        self.calls += 1
+        if not self.values:
+            raise AssertionError("随机源被额外消耗")
+        return self.values.pop(0)
+
+
+def make_cells():
+    cells = {(x, y): Cell() for x in range(3) for y in range(3)}
+    cells[(0, 0)] = Cell(event_id=CHECK_EVENT_ID)
+    return cells
+
+
+def make_player(seat=1):
+    """战士：attack=3，用于检定修正。"""
+    return PlayerCharacter("丁铭", "战士", seat)
+
+
+def make_session(*rng_values, players=None):
+    rng = FixedRng(*rng_values)
+    engine = EventEngine("chapter1", rng=rng)
+    game = GameSession(
+        chapter_id="chapter1",
+        cells=make_cells(),
+        players=players or [make_player()],
+        event_engine=engine,
+    )
+    return game, engine, rng
+
+
+# ---------------------------------------------------------------------------
+# 第一段：触发但不掷骰
+# ---------------------------------------------------------------------------
+
+
+class TestPhaseOne:
+    def test_investigate_check_enters_pending_without_rolling(self):
+        game, engine, rng = make_session(20)
+        player = game.players[0]
+
+        snapshot = game.step({"type": "action", "action": "investigate"})
+
+        assert game.pending_check is not None
+        assert game.pending_check["event_id"] == CHECK_EVENT_ID
+        assert game.pending_check["trigger_seat"] == player.seat
+        assert rng.calls == 0                       # 尚未掷骰
+        assert CHECK_EVENT_ID not in game.consumed_events
+        assert snapshot["pending_check"]["event_id"] == CHECK_EVENT_ID
+        assert any("等待" in line for line in snapshot["log"])
+
+    def test_pending_blocks_other_intents(self):
+        game, _engine, _rng = make_session(20)
+        game.step({"type": "action", "action": "investigate"})
+
+        with pytest.raises(SessionError, match="等待确认"):
+            game.step({"type": "end_turn"})
+        with pytest.raises(SessionError, match="等待确认"):
+            game.step({"type": "move", "path": [(1, 0)]})
+
+
+# ---------------------------------------------------------------------------
+# 第二段：确认后掷骰
+# ---------------------------------------------------------------------------
+
+
+class TestPhaseTwo:
+    def test_confirm_rolls_and_consumes(self):
+        game, _engine, rng = make_session(15)   # 15+3=18 ≥ dc12 成功
+        player = game.players[0]
+        player.hp = 10
+        game.step({"type": "action", "action": "investigate"})
+
+        game.step({"type": "action", "action": "confirm_check"})
+
+        assert rng.calls == 1
+        assert game.pending_check is None
+        assert CHECK_EVENT_ID in game.consumed_events
+        assert player.hp == 16                  # 成功分支 +6
+
+    def test_non_trigger_cannot_confirm(self):
+        p1 = make_player(seat=1)
+        p2 = make_player(seat=2)
+        p2.name = "谢诗祺"
+        game, _engine, rng = make_session(15, players=[p1, p2])
+        game.step({"type": "action", "action": "investigate"})
+        # 人为把 pending 的触发者改成别人，模拟非触发者尝试确认
+        game.pending_check["trigger_seat"] = p2.seat
+
+        with pytest.raises(SessionError, match="只有触发者"):
+            game.step({"type": "action", "action": "confirm_check"})
+        assert rng.calls == 0                   # 掷骰仍未发生
+
+    def test_confirm_without_pending_raises(self):
+        game, _engine, _rng = make_session()
+        with pytest.raises(SessionError, match="没有等待确认"):
+            game.step({"type": "action", "action": "confirm_check"})
+
+    def test_result_reports_natural_and_critical(self):
+        game, _engine, _rng = make_session(20)
+        game.step({"type": "action", "action": "investigate"})
+        snapshot = game.step({"type": "action", "action": "confirm_check"})
+        assert any("大成功" in line for line in snapshot["log"])
+
+
+# ---------------------------------------------------------------------------
+# 大成功 / 大失败
+# ---------------------------------------------------------------------------
+
+
+class TestCritical:
+    def test_natural_20_doubles_effect_and_ignores_modifier(self):
+        game, _engine, _rng = make_session(20)
+        player = game.players[0]
+        player.hp = 10
+        game.step({"type": "action", "action": "investigate"})
+        game.step({"type": "action", "action": "confirm_check"})
+        assert player.hp == 10 + 12              # 6 × 2，无视修正
+
+    def test_natural_1_doubles_penalty_and_ignores_modifier(self):
+        game, _engine, _rng = make_session(1)
+        player = game.players[0]
+        player.hp = 20
+        game.step({"type": "action", "action": "investigate"})
+        game.step({"type": "action", "action": "confirm_check"})
+        assert player.hp == 20 - 4               # 2 × 2，无视修正
+
+    def test_normal_roll_uses_modifier_without_doubling(self):
+        game, _engine, _rng = make_session(5)    # 5+3=8 < 12 失败
+        player = game.players[0]
+        player.hp = 20
+        game.step({"type": "action", "action": "investigate"})
+        game.step({"type": "action", "action": "confirm_check"})
+        assert player.hp == 20 - 2               # 未翻倍
+
+
+# ---------------------------------------------------------------------------
+# 事件引擎层直测
+# ---------------------------------------------------------------------------
+
+
+class TestEventEngineCheck:
+    def test_is_check_detects_check_event(self):
+        engine = EventEngine("chapter1")
+        assert engine.is_check(CHECK_EVENT_ID) is True
+
+    def test_run_returns_natural_and_critical_fields(self):
+        engine = EventEngine("chapter1", rng=FixedRng(20))
+        player = make_player()
+        player.hp = 10
+        result = engine.run(
+            CHECK_EVENT_ID, trigger=player, party=[player], consumed=set()
+        )
+        assert result.natural == 20
+        assert result.critical == "大成功"
+        assert result.heal[player.seat] == 12
+
+    def test_non_check_event_is_not_two_phase(self):
+        engine = EventEngine("chapter1")
+        assert engine.is_check("E_005") is False   # 宝箱是 reward 事件

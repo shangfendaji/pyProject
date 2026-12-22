@@ -111,3 +111,20 @@ def skills_for_role(role: str) -> list[dict]:
 def spells_for_role(role: str) -> list[dict]:
     """该职业可用的法术列表（数据表 roles 数组为唯一事实源）。"""
     return [e for e in load_spells() if role in e["roles"]]
+
+
+def ability_entry(action: str, ability_id: str) -> dict | None:
+    """按 id 查技能/法术条目（action 取 'skill' / 'spell'）；未知返回 None。
+
+    combat 与 session 共用这一入口，避免两处各写一份查表逻辑。
+    """
+    if action == "skill":
+        entries = load_skills()
+    elif action == "spell":
+        entries = load_spells()
+    else:
+        return None
+    for entry in entries:
+        if entry["id"] == ability_id:
+            return entry
+    return None
