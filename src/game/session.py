@@ -1028,6 +1028,11 @@ class GameSession:
             "pos": list(self._position(player)) if not player.evacuated else None,
             "hp": player.hp,
             "max_hp": player.max_hp,
+            # v1.4 资源：体力（技能消耗）/ 魔力（法术消耗），供 UI 显示。
+            "stamina": player.stamina,
+            "max_stamina": player.max_stamina,
+            "mana": player.mana,
+            "max_mana": player.max_mana,
             "move_points": self.move_points.get(player.seat, 0),
             "downed": player.down,
             "evacuated": player.evacuated,

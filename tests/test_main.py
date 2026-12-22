@@ -91,6 +91,18 @@ def test_parse_intent_maps_console_commands():
         "type": "action",
         "action": "confirm_check",
     }
+    assert main_module.parse_intent("skill power_strike 0") == {
+        "type": "action",
+        "action": "skill",
+        "skill_id": "power_strike",
+        "target": 0,
+        "target_seat": 0,
+    }
+    assert main_module.parse_intent("spell fire_bolt") == {
+        "type": "action",
+        "action": "spell",
+        "spell_id": "fire_bolt",
+    }
 
 
 def test_parse_intent_rejects_unknown_and_malformed_commands():

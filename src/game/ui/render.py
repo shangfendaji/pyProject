@@ -66,7 +66,7 @@ def role_asset_path(role):
 ENEMY_SLOTS = 4
 PLAYER_SLOTS = 4
 ENEMY_ROW_HEIGHT = 26
-PLAYER_ROW_HEIGHT = 24
+PLAYER_ROW_HEIGHT = 38
 LOG_LINES = 6
 LOG_LINE_HEIGHT = 20
 BUTTON_HEIGHT = 32
@@ -121,7 +121,7 @@ def make_layout(
         enemy_rows_y + enemy_rows * ENEMY_ROW_HEIGHT + PLAYER_LABEL_GAP
     )
     button_y = player_rows_y + player_rows * PLAYER_ROW_HEIGHT + 12
-    log_y = button_y + BUTTON_HEIGHT + 16
+    log_y = button_y + BUTTON_HEIGHT + 40   # 留一行显示技能/法术快捷提示
 
     height = max(
         map_y + map_height + margin,
@@ -251,6 +251,29 @@ def attack_tiles(view, chapter_map):
         for point in chapter_map.cells
         if can_reach_tile(player, chapter_map, point)
     }
+
+
+def player_abilities(player) -> list:
+    """该角色可用的 (action, entry) 列表，序号与面板提示一致（技能在前、法术在后）。"""
+    role = player.get("role") if player else None
+    result = []
+    for action in ("skill", "spell"):
+        for entry in config.ABILITY_ACTIONS[action]["load"]():
+            if role in entry["roles"]:
+                result.append((action, entry))
+    return result
+
+
+def ability_hint(view) -> str:
+    """当前玩家可用的技能/法术快捷提示（数字键施放）。"""
+    player = current_player(view)
+    if player is None or player.get("evacuated"):
+        return ""
+    parts = [
+        f"{index + 1} {entry['name']}"
+        for index, (_action, entry) in enumerate(player_abilities(player))
+    ]
+    return ("技能：" + "  ".join(parts)) if parts else ""
 
 
 def _draw_map(canvas, chapter_map, view, layout: Layout):
@@ -411,16 +434,30 @@ def _draw_panel(canvas, view, layout: Layout, your_seat=None):
         prefix = "★ " if mine else ""
         canvas.text(
             layout.panel_x + 6,
-            row_y + 4,
+            row_y + 3,
             f"{prefix}seat {player.get('seat')} {player.get('name', '')} {state}"
             f" 移动力 {player.get('move_points', 0)}",
             TEXT_COLOR,
             size=13,
         )
+        if not player.get("evacuated"):
+            # v1.4：体力/魔力是技能与法术的资源，必须可见才有意义。
+            canvas.text(
+                layout.panel_x + 16,
+                row_y + 19,
+                f"体力 {player.get('stamina', 0)}/{player.get('max_stamina', 0)}"
+                f"   魔力 {player.get('mana', 0)}/{player.get('max_mana', 0)}",
+                MUTED,
+                size=12,
+            )
 
     bx, by, bw, bh = layout.end_turn_rect
     canvas.rect(bx, by, bw, bh, BUTTON_COLOR, TILE_OUTLINE)
     canvas.text(bx + 80, by + 8, "结束回合（Enter）", TEXT_COLOR, size=14)
+
+    hint = ability_hint(view)
+    if hint:
+        canvas.text(layout.panel_x, by + bh + 10, hint, MUTED, size=12)
 
     for offset, entry in enumerate(view.get("log", [])[-LOG_LINES:]):
         canvas.text(

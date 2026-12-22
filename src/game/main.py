@@ -61,6 +61,7 @@ QUIT = "quit"
 HELP_TEXT = (
     "指令：move <x> <y>（走到相邻格）、investigate（调查当前格）、"
     "confirm（确认检定）、attack <敌人序号>、heal/revive <seat>、"
+    "skill <技能id> [目标序号|队友seat]、spell <法术id> [目标序号|队友seat]、"
     "end（结束回合）、quit（退出）"
 )
 
@@ -138,6 +139,21 @@ def parse_intent(command):
         except ValueError:
             return None
         return {"type": "action", "action": head, "target": target}
+    if head in config.ABILITY_ACTIONS and args:
+        # v1.4：技能/法术。形如 `skill power_strike 0`（目标序号）或
+        # `spell cure_wounds 2`（队友 seat）；同一数字同时写两个键，
+        # 由状态机按条目 kind 取对应字段。不给目标则只对 target_self 条目有效。
+        intent = {
+            "type": "action",
+            "action": head,
+            config.ABILITY_ACTIONS[head]["id_key"]: args[0],
+        }
+        if len(args) > 1:
+            if not args[1].lstrip("-").isdigit():
+                return None
+            intent["target"] = int(args[1])
+            intent["target_seat"] = int(args[1])
+        return intent
     if head == "end":
         return {"type": "end_turn"}
     return None
