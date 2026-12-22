@@ -570,15 +570,23 @@ class Server:
 
         ``seats[].created``：已收到 ``character_created``（spec 3.6 的唯一事实源）；
         ``seats[].has_save``：读档房里该名称能按名恢复，等待房间据此显示
-        「待创建 / 已创建 / 已恢复」三态。
+        「待创建 / 已创建 / 已恢复」三态；
+        ``seats[].role``：该 seat 当前角色职业——创建角色后就是玩家选的职业，
+        等待房间据此选对应立绘（不能按座位顺序套默认角色）。
         """
         with self._state_lock:
             view = self.lobby.view()
             created = dict(self._created)
+            roles = {
+                getattr(player, "seat", None): getattr(player, "role", None)
+                for player in getattr(self.session, "players", [])
+            }
         view["mode"] = self.room_mode
         for entry in view["seats"]:
             entry["created"] = entry["seat"] in created
             entry["has_save"] = self._seat_has_save(entry["seat"])
+            if entry["occupied"]:
+                entry["role"] = roles.get(entry["seat"])
         return view
 
     def _lobby_message(self):

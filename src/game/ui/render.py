@@ -1124,6 +1124,23 @@ def _draw_lobby_role_art(canvas, rect, role):
     )
 
 
+def _draw_info_band(canvas, x, y, w, h, color):
+    """卡片底部信息带：自上而下逐级加深的半透明底，立绘能透出来。
+
+    画布没有 alpha 能力（记录画布/旧画布）时退回不透明整条，保证文字可读。
+    """
+    steps = (150, 175, 200, 220)
+    alpha_rect = getattr(canvas, "rect_alpha", None)
+    band_h = h // len(steps)
+    for index, alpha in enumerate(steps):
+        top = y + index * band_h
+        height = h - index * band_h if index == len(steps) - 1 else band_h
+        if callable(alpha_rect):
+            alpha_rect(x, top, w, height, color, alpha)
+        else:
+            canvas.rect(x, top, w, height, color, None)
+
+
 def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
     """画一张等待房间竖卡：Host 边框/创建者、已准备职业背景、未准备暗色、空位。"""
     theme = active_theme()
@@ -1132,7 +1149,9 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
     occupied = bool(seat.get("occupied"))
     host = number == HOST_SEAT
     ready = occupied and bool(seat.get("ready"))
-    role = (player or {}).get("role") or ""
+    # 职业以大厅座位上的 role 为准（服务器写的是玩家实际选的职业）；
+    # 老快照没有该字段时退回对局快照里的角色。
+    role = seat.get("role") or (player or {}).get("role") or ""
 
     if not occupied:
         # 空位：一块干净的面板 + 居中的「＋ / 坑位暂空」，不再套白色内层。
@@ -1150,6 +1169,8 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
         return
 
     if ready:
+        # 先铺职业渐变打底，再叠立绘（assets/bg_*.png，缺图时渐变就是卡面）。
+        _draw_role_gradient(canvas, (x, y, w, h), role)
         background = role_background_path(role)
         drawn = False
         if background and hasattr(canvas, "image"):
@@ -1161,13 +1182,12 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
                 # 记录画布/旧画布的 image 只有 size 参数。
                 drawn = canvas.image(x, y, background, size=min(w, h))
         if not drawn:
-            _draw_role_gradient(canvas, (x, y, w, h), role)
+            # 没有立绘素材时退回方形角色图，至少能看到是谁。
+            _draw_lobby_role_art(canvas, (x, y, w, h), role)
     else:
         canvas.rect(x, y, w, h, theme.lobby_unready, theme.tile_outline)
-
-    # 角色立绘：选角后就要能看到。背景图（assets/bg_*.png）只是可选素材，
-    # 立绘（assets/char_*.png）才是玩家真正关心的内容，叠在背景/暗底之上。
-    _draw_lobby_role_art(canvas, (x, y, w, h), role)
+        # 未准备仍是暗色底 + 方形角色图（spec 3.1 的「未准备显示暗色底」）。
+        _draw_lobby_role_art(canvas, (x, y, w, h), role)
 
     # Host 青色边框画在背景之上，任何状态都醒目。
     if host:
@@ -1188,9 +1208,8 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
             "我", theme.host_badge_text, size=12,
         )
 
-    # 卡片底部信息区：已准备的职业背景偏暗，垫一条深底保证文字可读。
-    if ready:
-        canvas.rect(x, y + h - 96, w, 96, theme.lobby_unready, None)
+    # 卡片底部信息区：半透明渐深的底色，立绘透出来同时保证文字可读。
+    _draw_info_band(canvas, x, y + h - 96, w, 96, theme.lobby_unready)
 
     name = (
         seat.get("name")
@@ -1760,6 +1779,13 @@ class PygameCanvas:
         if outline is not None:
             pygame.draw.rect(self.screen, outline, (x, y, w, h), 1)
 
+    def rect_alpha(self, x, y, w, h, color, alpha):
+        """半透明矩形（alpha 0–255）：竖卡信息带这类需要透出底图的地方用。"""
+        pygame = self._pygame
+        layer = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+        layer.fill((color[0], color[1], color[2], int(alpha)))
+        self.screen.blit(layer, (x, y))
+
     def text(self, x, y, text, color, *, size=16):
         font = self._get_font(size)
         surface = font.render(str(text), True, color)
@@ -1783,7 +1809,12 @@ class PygameCanvas:
             else:
                 try:
                     sur = pygame.image.load(path).convert_alpha()
-                    self._images[cache_key] = pygame.transform.scale(sur, target)
+                    if sur.get_size() == target:
+                        scaled = sur
+                    else:
+                        # 缩小用平滑缩放：2x 立绘降到卡片尺寸时边缘不出锯齿。
+                        scaled = pygame.transform.smoothscale(sur, target)
+                    self._images[cache_key] = scaled
                 except Exception:
                     self._images[cache_key] = None
         sur = self._images[cache_key]

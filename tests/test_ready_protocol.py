@@ -139,7 +139,7 @@ def test_ready_broadcasts_lobby_state_and_enables_start():
         assert ready["unready_seats"] == []
         assert ready["seats"][0] == {
             "seat": 1, "occupied": True, "ready": True, "name": None,
-            "created": False, "has_save": False,
+            "created": False, "has_save": False, "role": "战士",
         }
     finally:
         server.stop()

@@ -468,6 +468,20 @@ def test_character_created_hides_creation_page_and_marks_card():
     assert main_module._creation_draft(controller, controller.lobby_view) is None
 
 
+def test_character_created_updates_seat_role_for_card_art():
+    """创建后必须把实际选职业写回大厅座位，竖卡才会换成立绘。"""
+    controller = make_controller()
+
+    controller.on_broadcast(
+        {"type": "character_created", "seat": 1, "role": "法师", "name": "张三"}
+    )
+
+    entry = controller.lobby_view["seats"][0]
+    assert entry["created"] is True
+    # 大厅广播只在加入/准备时发，座位里的默认职业是战士，这里要变成法师。
+    assert entry["role"] == "法师"
+
+
 def test_back_closes_page_and_card_click_reopens_it():
     controller = make_controller()
     draft = main_module._creation_draft(controller, controller.lobby_view)
