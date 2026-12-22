@@ -1298,7 +1298,9 @@ def _sync_menu_text_input(pygame, menu, state):
     只在变化时调用，避免每帧重复设置。旧版 pygame 没有
     `set_text_input_rect`，用 getattr 降级（候选窗位置交给系统默认）。
     """
-    editing = menu.screen == menu_module.SCREEN_MENU and menu.name_editing
+    editing = (
+        menu.screen == menu_module.SCREEN_MENU and menu.name_editing
+    ) or menu.screen == menu_module.SCREEN_JOIN
     if editing == state.get("editing"):
         return
     state["editing"] = editing
@@ -1360,17 +1362,34 @@ def _menu_key_text(pygame, event):
     if event.key == pygame.K_END:
         return "end"
     char = getattr(event, "unicode", "")
-    if len(char) == 1 and char.isascii() and char.isprintable() and not char.isspace():
+    if len(char) == 1 and char.isprintable() and not char.isspace():
+        # 中文输入法下 Shift+; 常被送成半角 ';'，地址里的冒号就输不进去：
+        # 物理键位是分号且按着 Shift 时，直接当冒号处理。
+        # 全角字符（全角冒号/数字）也一并交给 menu.normalize_input 归一化。
+        if event.key == pygame.K_SEMICOLON and _shift_held(pygame):
+            return ":"
         return char
     return _menu_key_fallback(pygame, event.key)
 
 
+def _shift_held(pygame):
+    """Shift 是否按下（取不到时按未按下处理，不能因此丢输入）。"""
+    try:
+        return bool(pygame.key.get_mods() & pygame.KMOD_SHIFT)
+    except Exception:
+        return False
+
+
 def _menu_key_fallback(pygame, key):
-    """``unicode`` 为空时的按键兜底：数字（含小键盘）与地址需要的标点。"""
+    """``unicode`` 为空时的按键兜底：数字（含小键盘）、字母与地址需要的标点。"""
     for prefix in ("K_KP", "K_"):
         for digit in range(10):
             if key == getattr(pygame, f"{prefix}{digit}", None):
                 return str(digit)
+    shift = _shift_held(pygame)
+    for name in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        if key == getattr(pygame, f"K_{name.lower()}", None):
+            return name if shift else name.lower()
     for name, char in (
         ("K_PERIOD", "."),
         ("K_KP_PERIOD", "."),

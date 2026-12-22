@@ -196,6 +196,27 @@ def test_join_address_caret_keys_and_click():
     assert menu.address_caret == 0
 
 
+def test_join_address_accepts_fullwidth_and_semicolon_as_colon():
+    """中文输入法下敲出的「：」「；」「１」要归一化成 ASCII 再收下。"""
+    menu = MainMenu()
+    menu.open(SCREEN_JOIN)
+    for char in ("1", "９", "；", "2", "：", "１"):
+        menu.append_char(char)
+    assert menu.address == "19:2:1"
+
+    # 中文等非 ASCII 字符不能进地址
+    menu.append_char("中")
+    assert menu.address == "19:2:1"
+
+
+def test_normalize_input_maps_fullwidth_punctuation():
+    assert menu_module.normalize_input("：") == ":"
+    assert menu_module.normalize_input("；") == ":"
+    assert menu_module.normalize_input("１") == "1"
+    assert menu_module.normalize_input("　") == ""
+    assert menu_module.normalize_input("a") == "a"
+
+
 def test_join_flow_types_address_and_returns_action():
     menu = MainMenu()
     click(menu, menu_module.button_rects()[SCREEN_JOIN])
