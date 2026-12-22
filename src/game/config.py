@@ -11,7 +11,7 @@ from pathlib import Path
 
 # ---- 通用 ----
 GAME_NAME = "新闻4要素"
-VERSION = "0.1.0"
+VERSION = "1.4.0"
 
 # ---- 骰子 ----
 DIE_D20 = 20
