@@ -44,7 +44,7 @@
       "once": true,
       "description": "石碑上刻着晦涩的符文，需要感知检定。",
       "dc": 12,
-      "attribute": "attack",
+      "attribute": "感知",
       "on_success": {
         "target": "self",
         "heal": 6,

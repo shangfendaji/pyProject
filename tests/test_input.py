@@ -1,8 +1,9 @@
 """输入模块测试（ticket #30/#31/#32）：点击/按键 → 状态机意图。"""
 
 from game import session
-from game.board import load_map
+from game.board import Cell, load_map
 from game.character import PlayerCharacter
+from game.event import EventEngine
 from game.main import build_local_session
 from game.session import GameSession
 from game.ui import input as input_module
@@ -40,6 +41,122 @@ def tile_center(layout, x, y):
 
 def panel_row_center(row_rect):
     return (row_rect[0] + 80, row_rect[1] + row_rect[3] // 2)
+
+
+def test_handle_key_confirms_pending_check():
+    """两段式检定中间态：Enter 确认、Esc 放弃、其他按键不产生意图。"""
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    game_session.step({"type": "action", "action": "investigate"})
+    view = game_session.snapshot()
+    assert view["pending_check"] is not None
+
+    assert input_module.handle_key("enter", view, chapter_map) == {
+        "type": "action",
+        "action": "confirm_check",
+    }
+    assert input_module.handle_key("escape", view, chapter_map) == {
+        "type": "end_turn"
+    }
+    assert input_module.handle_key("d", view, chapter_map) is None
+
+
+def test_click_ignored_while_check_pending():
+    """检定待确认时点地图不发 move；点「结束回合」等于放弃检定。"""
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    game_session.step({"type": "action", "action": "investigate"})
+    view = game_session.snapshot()
+    layout = render.make_layout(chapter_map)
+    assert view["pending_check"] is not None
+
+    assert input_module.handle_click(
+        (2, 2), view, chapter_map, layout=layout
+    ) is None
+
+    rx, ry, rw, rh = layout.end_turn_rect
+    center = (rx + rw // 2, ry + rh // 2)
+    assert input_module.handle_click(
+        center, view, chapter_map, layout=layout
+    ) == {"type": "end_turn"}
+
+
+def test_number_key_casts_self_skill():
+    """v1.4：数字键按面板提示顺序施放技能；target_self 条目无需选目标。"""
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=1, y=1)],
+    )
+    view = game_session.snapshot()
+    player = render.current_player(view)
+    abilities = render.player_abilities(player)
+    index = next(
+        position
+        for position, (_action, entry) in enumerate(abilities)
+        if entry["id"] == "second_wind"
+    )
+
+    intent = input_module.handle_key(str(index + 1), view, chapter_map)
+
+    assert intent == {"type": "action", "action": "skill",
+                      "skill_id": "second_wind"}
+
+
+def test_number_key_damage_skill_needs_combat():
+    """伤害类技能在探索阶段不可用，数字键不产生意图。"""
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=1, y=1)],
+    )
+    view = game_session.snapshot()
+    player = render.current_player(view)
+    abilities = render.player_abilities(player)
+    index = next(
+        position
+        for position, (_action, entry) in enumerate(abilities)
+        if entry["kind"] == "damage"
+    )
+
+    assert input_module.handle_key(str(index + 1), view, chapter_map) is None
+
+
+def test_ability_hint_lists_skills():
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=1, y=1)],
+    )
+    hint = render.ability_hint(game_session.snapshot())
+    assert hint.startswith("技能：")
+    assert "强力打击" in hint
+
+
+def test_player_view_exposes_stamina_and_mana():
+    """v1.4 资源必须在快照里可见，否则界面无法显示。"""
+    game_session = GameSession(
+        chapter_id="c",
+        cells={(0, 0): Cell()},
+        players=[PlayerCharacter("玩家1", "战士", 1)],
+    )
+    player = game_session.snapshot()["players"][0]
+    assert player["stamina"] == player["max_stamina"]
+    assert player["mana"] == player["max_mana"]
+    assert player["max_stamina"] > 0
 
 
 def test_click_adjacent_tile_returns_move_intent():
@@ -360,6 +477,7 @@ def test_combat_attack_and_heal_intents_work_with_real_session():
     assert game_session.enemies[0].hp <= 8
     game_session.step({"type": "end_turn"})
 
+    players[0].take_damage(5)   # 目标掉血，治疗才有效（满血属无效施放）
     player_row = render.player_card_rect(0, layout)
     heal = input_module.handle_click(
         (player_row[0] + 80, player_row[1] + player_row[3] // 2),

@@ -4,7 +4,7 @@
 
 存档文件结构：
 {
-  "version": "0.1.0",
+  "version": "1.4.0",
   "chapter": "chapter1",
   "timestamp": "2026-12-18T12:34:56",
   "characters": [ {...to_dict...}, ... ],

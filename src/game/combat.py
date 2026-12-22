@@ -179,33 +179,50 @@ def in_range_and_sight(
         return True
     return line_of_sight(attacker_pos, target_pos, cells)
 
-def _format_attack(attacker: str, defender: str, outcome: AttackOutcome) -> str:
-    """把一次攻击结果写成中文日志（不暴露随机源内部状态）。"""
+
+def _format_attack(
+    header: str,
+    defender: str,
+    outcome: AttackOutcome,
+    *,
+    damage_dice: str,
+    modifier_label: str = "命中修正",
+    damage_modifier_label: str = "力量",
+) -> str:
+    """把一次攻击结果写成中文日志（不暴露随机源内部状态）。
+
+    普通武器攻击与技能/法术共用这一份格式：`header` 是「谁在攻击」的前缀，
+    `modifier_label` / `damage_modifier_label` 分别标注命中修正与伤害加值的
+    来源（武器的「命中修正」+「力量」，技能法术的「力量/智力调整」），
+    `damage_dice` 显示骰型（如 ``1d8``）。
+    """
     attack = outcome.attack
+    prefix = f"{header} {defender}："
     if attack.is_fumble:
-        return (
-            f"{attacker} 攻击 {defender}：d20=1，失手，必定未命中"
-            f"（AC {attack.target_ac}）。"
-        )
+        return f"{prefix}d20=1，失手，必定未命中（AC {attack.target_ac}）。"
     if not attack.hit:
         return (
-            f"{attacker} 攻击 {defender}：d20={attack.natural} + 命中修正 "
-            f"{attack.attack_bonus} = {attack.total}，未命中 AC {attack.target_ac}。"
+            f"{prefix}d20={attack.natural} + {modifier_label} "
+            f"{attack.attack_bonus:+d} = {attack.total}，未命中 AC {attack.target_ac}。"
         )
     damage = outcome.damage
     if damage is None:
-        return f"{attacker} 命中 {defender}（AC {attack.target_ac}）。"
-    modifier = f"（力量 {damage.strength:+d}）" if damage.strength else ""
+        return f"{prefix}命中 AC {attack.target_ac}。"
+    detail = (
+        f"（{damage_modifier_label} {damage.strength:+d}）"
+        if damage.strength
+        else ""
+    )
     if attack.is_critical:
         return (
-            f"{attacker} 攻击 {defender}：自然 20，暴击，命中 AC {attack.target_ac}；"
-            f"伤害骰 {damage.dice.count}d{damage.dice.sides} 取满值 = "
-            f"{damage.dice.total}{modifier}，共造成 {damage.total} 点伤害。"
+            f"{prefix}自然 20，暴击，命中 AC {attack.target_ac}；"
+            f"伤害骰 {damage_dice} 取满值{detail}，共造成 {damage.total} 点伤害。"
         )
     return (
-        f"{attacker} 攻击 {defender}：d20={attack.natural} + 命中修正 "
-        f"{attack.attack_bonus} = {attack.total}，命中 AC {attack.target_ac}；"
-        f"伤害骰 {damage.dice.total}{modifier}，共造成 {damage.total} 点伤害。"
+        f"{prefix}d20={attack.natural} + {modifier_label} "
+        f"{attack.attack_bonus:+d} = {attack.total}，命中 AC {attack.target_ac}；"
+        f"伤害骰 {damage_dice}={damage.dice.total}{detail}，"
+        f"共造成 {damage.total} 点伤害。"
     )
 
 
@@ -215,7 +232,8 @@ class CombatResolver:
     `resolve` 支持四种 action，全部返回 `{"log": [str, ...]}` 并在原对象上改 HP：
       - `attack`：玩家攻击 `EnemyState`；
       - `enemy_turn`：敌人按 AI 选目标并攻击玩家；
-      - `heal`：玩家对玩家施放治疗（1d6 + 施术者力量）；
+      - `heal`：玩家对玩家施放治疗（1d6 + 施术者力量）；目标倒地或满血时抛
+        `CombatError`，状态机据此保证无效治疗不消耗行动点；
       - `revive`：玩家复活倒地玩家（恢复到最大 HP 的一半向上取整）。
 
     `rng` 默认是独立的 `random.Random()`，可注入固定种子或假随机源用于测试。
@@ -235,8 +253,18 @@ class CombatResolver:
         """绑定当前对局地图，供射程、视线和目标筛选使用。"""
         self.cells = cells
 
-    def resolve(self, action: str, actor: Any, target: Any) -> dict[str, Any]:
-        """按 action 分发结算。未知 action 抛出 CombatError。"""
+    def resolve(
+        self,
+        action: str,
+        actor: Any,
+        target: Any,
+        ability_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 action 分发结算。未知 action 抛出 CombatError。
+
+        `skill` / `spell` 需用 `ability_id` 指定数据表条目；伤害类目标是
+        `EnemyState`，治疗类目标是 `PlayerCharacter`。
+        """
         if action == "attack":
             return {"log": [self._player_attack(actor, target)]}
         if action == "enemy_turn":
@@ -245,6 +273,10 @@ class CombatResolver:
             return {"log": [self._heal(actor, target)]}
         if action == "revive":
             return {"log": [self._revive(actor, target)]}
+        if action in ("skill", "spell"):
+            if ability_id is None:
+                raise CombatError(f"{action} 需要指定技能/法术 id")
+            return {"log": [self._use_ability(action, actor, target, ability_id)]}
         raise CombatError(f"未知战斗动作：{action!r}")
 
     def _player_attack(self, player: "PlayerCharacter", enemy: "EnemyState") -> str:
@@ -267,17 +299,19 @@ class CombatResolver:
                     f"{player.name} 无法攻击 {enemy.name}：目标不在射程内或视线被阻挡"
                     f"（射程 {player.weapon_range}）。"
                 )
-        stats = get_enemy_template(enemy.name)
         outcome = resolve_attack(
             player.hit_bonus,
             player.damage_dice,
             player.strength,
-            int(stats["ac"]),
+            self._target_ac(enemy),
             self.rng,
         )
         if outcome.hit and outcome.damage is not None:
-            enemy.hp = max(0, enemy.hp - outcome.damage.total)
-        return _format_attack(player.name, enemy.name, outcome)
+            self._apply_damage(enemy, outcome.damage.total)
+        return _format_attack(
+            f"{player.name} 攻击", enemy.name, outcome,
+            damage_dice=player.damage_dice,
+        )
 
     def _enemy_turn(self, enemy: "EnemyState", players: list["PlayerCharacter"]) -> list[str]:
         if enemy.down:
@@ -299,24 +333,48 @@ class CombatResolver:
             int(stats["attack"]),
             stats["damage_dice"],
             0,
-            target.ac,
+            self._target_ac(target),
             self.rng,
         )
         if outcome.hit and outcome.damage is not None:
-            target.take_damage(outcome.damage.total)
-        return [_format_attack(enemy.name, target.name, outcome)]
+            self._apply_damage(target, outcome.damage.total)
+        return [
+            _format_attack(
+                f"{enemy.name} 攻击", target.name, outcome,
+                damage_dice=stats["damage_dice"],
+            )
+        ]
 
     def _heal(self, actor: "PlayerCharacter", target: "PlayerCharacter") -> str:
+        """普通治疗：1d6 + 力量。目标无效时抛 `CombatError`（不掷骰）。
+
+        抛错而不是返回「没有效果」日志，是为了让状态机把无效治疗走错误
+        通道——不消耗行动点，与复活的目标校验保持一致。
+        """
+        prefix = f"{actor.name} 治疗 {target.name}："
+        self._require_healable(target, prefix)
+        return prefix + self._apply_heal(target, "1d6", actor.strength, "力量")
+
+    @staticmethod
+    def _require_healable(target: Any, prefix: str) -> None:
+        """治疗前的目标校验：非角色 / 已倒地 / HP 已满都属无效施放。"""
+        if not hasattr(target, "heal"):
+            raise CombatError(f"{target.name} 不是可治疗的目标。")
         if target.down:
-            return f"{actor.name} 治疗 {target.name}：目标已倒地，无法治疗，需要先复活。"
+            raise CombatError(f"{prefix}目标已倒地，无法治疗，需要先复活。")
         if target.hp >= target.max_hp:
-            return f"{actor.name} 治疗 {target.name}：HP 已满，没有效果。"
-        dice_result: RollResult = roll("1d6", self.rng)
-        amount = max(0, dice_result.total + actor.strength)
+            raise CombatError(f"{prefix}HP 已满，没有效果。")
+
+    def _apply_heal(
+        self, target: Any, dice: str, modifier: int, modifier_label: str
+    ) -> str:
+        """掷治疗骰并落地，返回「掷骰 + 调整 + 实际恢复」日志片段。"""
+        dice_result: RollResult = roll(dice, self.rng)
+        amount = max(0, dice_result.total + modifier)
         actual = target.heal(amount)
         return (
-            f"{actor.name} 治疗 {target.name}：1d6={dice_result.total} + 力量 "
-            f"{actor.strength} = {amount}，实际恢复 {actual} 点 HP。"
+            f"{dice}={dice_result.total} + {modifier_label} {modifier:+d} = {amount}，"
+            f"实际恢复 {actual} 点 HP。"
         )
 
     def _revive(self, actor: "PlayerCharacter", target: "PlayerCharacter") -> str:
@@ -326,4 +384,123 @@ class CombatResolver:
         return (
             f"{actor.name} 复活 {target.name}：恢复 {restored} 点 HP"
             f"（当前 {target.hp}/{target.max_hp}）。"
+        )
+
+    # ---- 技能 / 法术（v1.4） ----
+
+    def _use_ability(
+        self, action: str, actor: "PlayerCharacter", target: Any, ability_id: str
+    ) -> str:
+        """技能/法术结算：校验职业与目标 → 扣资源 → 治疗或 d20 命中伤害。
+
+        资源不足、职业不可用、目标非法、超出射程都在扣费与掷骰前抛
+        `CombatError`，保证「不足时拒绝且不掷骰不生效」。治疗类的目标有效性
+        先于射程校验（满血队友即使在射程外也报「HP 已满」），无效施放既不扣
+        资源也不消耗行动点。伤害类的命中修正与伤害加值都取条目指定的属性
+        调整值，不用武器命中。
+        """
+        entry = config.ability_entry(action, ability_id)
+        label = config.ABILITY_ACTIONS[action]["label"]
+        if entry is None:
+            raise CombatError(f"未知{label}：{ability_id!r}")
+        if actor.down:
+            raise CombatError(f"{actor.name} 已倒地，不能使用{label}。")
+        if actor.role not in entry["roles"]:
+            raise CombatError(
+                f"{actor.name}（{actor.role}）不能使用{label} {entry['name']}。"
+            )
+
+        header = f"{actor.name} 使用{label} {entry['name']}"
+        modifier = actor.ability_mod(entry["attribute"])
+        if entry["kind"] == "heal":
+            prefix = f"{header} 治疗 {target.name}："
+            self._require_healable(target, prefix)
+            self._check_ability_range(actor, target, entry, label)
+            return self._use_heal(actor, prefix, target, entry, modifier, action)
+        if getattr(target, "down", False):
+            raise CombatError(f"{target.name} 已倒地，不能成为攻击目标。")
+        self._check_ability_range(actor, target, entry, label)
+        return self._use_damage(actor, header, target, entry, modifier, action)
+
+    def _check_ability_range(
+        self, actor: Any, target: Any, entry: dict, label: str
+    ) -> None:
+        """绑定地图且双方都有坐标时，按条目的 range 校验射程与视线。"""
+        if self.cells is None:
+            return
+        target_x = getattr(target, "x", None)
+        target_y = getattr(target, "y", None)
+        if target_x is None or target_y is None:
+            return
+        weapon_range = int(entry.get("range", 1))
+        if not in_range_and_sight(
+            (actor.x, actor.y),
+            (int(target_x), int(target_y)),
+            weapon_range,
+            self.cells,
+        ):
+            raise CombatError(
+                f"{actor.name} 无法使用{label} {entry['name']}：目标不在射程内"
+                f"或视线被阻挡（射程 {weapon_range}）。"
+            )
+
+    @staticmethod
+    def _target_ac(target: Any) -> int:
+        """目标 AC：角色用派生 AC，敌人（EnemyState）按名字查模板。"""
+        ac = getattr(target, "ac", None)
+        if ac is not None:
+            return int(ac)
+        return int(get_enemy_template(target.name)["ac"])
+
+    @staticmethod
+    def _apply_damage(target: Any, amount: int) -> None:
+        """落地伤害：角色走 `take_damage`（含倒地判定），敌人直接扣 HP 并截到 0。"""
+        take_damage = getattr(target, "take_damage", None)
+        if callable(take_damage):
+            take_damage(amount)
+        else:
+            target.hp = max(0, target.hp - amount)
+
+    @staticmethod
+    def _spend_ability_cost(
+        actor: "PlayerCharacter", action: str, cost: int
+    ) -> None:
+        """按动作类型扣体力/魔力；不足由角色抛 ValueError，这里转 CombatError。"""
+        spender = getattr(actor, config.ABILITY_ACTIONS[action]["spend"])
+        try:
+            spender(cost)
+        except ValueError as exc:
+            raise CombatError(str(exc)) from exc
+
+    def _use_heal(
+        self, actor: Any, prefix: str, target: Any, entry: dict,
+        modifier: int, action: str,
+    ) -> str:
+        """治疗类：目标已由 `_use_ability` 校验通过，这里扣费并掷治疗骰。"""
+        self._spend_ability_cost(actor, action, int(entry["cost"]))
+        return prefix + self._apply_heal(
+            target, entry["heal_dice"], modifier, f"{entry['attribute']}调整"
+        )
+
+    def _use_damage(
+        self, actor: Any, header: str, target: Any, entry: dict,
+        modifier: int, action: str,
+    ) -> str:
+        """伤害类：目标已由 `_use_ability` 校验通过，这里扣费并掷命中/伤害骰。"""
+        self._spend_ability_cost(actor, action, int(entry["cost"]))
+        outcome = resolve_attack(
+            modifier,
+            entry["damage_dice"],
+            modifier,
+            self._target_ac(target),
+            self.rng,
+        )
+        if outcome.hit and outcome.damage is not None:
+            self._apply_damage(target, outcome.damage.total)
+        attribute_label = f"{entry['attribute']}调整"
+        return _format_attack(
+            f"{header} 攻击", target.name, outcome,
+            damage_dice=entry["damage_dice"],
+            modifier_label=attribute_label,
+            damage_modifier_label=attribute_label,
         )

@@ -34,6 +34,7 @@ from game.event import EventEngine
 from game.lobby import HOST_SEAT
 from game.net.client import Client, ClientError
 from game.net.server import ERROR, GAME_OVER, LOBBY, STARTED, Server
+from game.save import SaveManager
 from game.session import (
     PHASE_COMBAT,
     PHASE_OVER,
@@ -60,7 +61,9 @@ QUIT = "quit"
 
 HELP_TEXT = (
     "指令：move <x> <y>（走到相邻格）、investigate（调查当前格）、"
-    "attack <敌人序号>、heal/revive <seat>、end（结束回合）、quit（退出）"
+    "confirm（确认检定）、attack <敌人序号>、heal/revive <seat>、"
+    "skill <技能id> [目标序号|队友seat]、spell <法术id> [目标序号|队友seat]、"
+    "end（结束回合）、quit（退出）"
 )
 
 
@@ -122,6 +125,9 @@ def parse_intent(command):
         return {"type": "move", "path": [[x, y]]}
     if head == "investigate":
         return {"type": "action", "action": "investigate"}
+    if head in ("confirm", "ok"):
+        # v1.4 两段式检定：确认后掷骰结算。
+        return {"type": "action", "action": "confirm_check"}
     if head == "attack" and len(args) == 1:
         try:
             target = int(args[0])
@@ -134,6 +140,21 @@ def parse_intent(command):
         except ValueError:
             return None
         return {"type": "action", "action": head, "target": target}
+    if head in config.ABILITY_ACTIONS and args:
+        # v1.4：技能/法术。形如 `skill power_strike 0`（目标序号）或
+        # `spell cure_wounds 2`（队友 seat）；同一数字同时写两个键，
+        # 由状态机按条目 kind 取对应字段。不给目标则只对 target_self 条目有效。
+        intent = {
+            "type": "action",
+            "action": head,
+            config.ABILITY_ACTIONS[head]["id_key"]: args[0],
+        }
+        if len(args) > 1:
+            if not args[1].lstrip("-").isdigit():
+                return None
+            intent["target"] = int(args[1])
+            intent["target_seat"] = int(args[1])
+        return intent
     if head == "end":
         return {"type": "end_turn"}
     return None
@@ -150,6 +171,10 @@ def parse_address(text, default_port=DEFAULT_PORT):
 def render_view(view, write):
     """把状态机广播快照渲染成文本。"""
     write(f"—— {view['phase']} ——")
+    pending = view.get("pending_check")
+    if pending:
+        title = pending.get("title", pending.get("event_id", ""))
+        write(f"！ 等待确认：「{title}」—— 输入 confirm 掷骰，end 放弃")
     if view["phase"] == PHASE_COMBAT:
         for enemy in view["enemies"]:
             state = "倒地" if enemy["down"] else f"HP {enemy['hp']}/{enemy['max_hp']}"
@@ -492,10 +517,11 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
     """把一条 pygame 事件转成意图并交给控制器；返回是否继续主循环。"""
     if event.type == pygame.QUIT:
         return False
-    # 结束页 Esc 不直接退进程，让 handle_key 拦截成 over→quit
+    # 结束页 Esc 不直接退进程，让 handle_key 拦截成 over→quit；
+    # 检定待确认时也不退出，交给 handle_key 转成「放弃检定」。
     if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
         view = getattr(controller, "view", None) or {}
-        if view.get("phase") != PHASE_OVER:
+        if view.get("phase") != PHASE_OVER and not view.get("pending_check"):
             return False
     if getattr(controller, "finished", False):
         # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。
@@ -848,6 +874,7 @@ def launch_action(action, chapter=DEFAULT_CHAPTER, *, error_sink=None):
             player_count=action.players,
             console=False,
             error_sink=error_sink,
+            load_save=action.load_save,
         )
         return 0 if joined else 1
     if action.kind == menu_module.ACTION_JOIN:
@@ -902,10 +929,18 @@ def host_game(
     write=None,
     console=True,
     error_sink=None,
+    load_save=False,
+    save_manager=None,
 ):
-    """开房：本机运行权威服务器，再以客户端身份加入自己的房间。"""
+    """开房：本机运行权威服务器，再以客户端身份加入自己的房间。
+
+    ``load_save``：读档房——开局时按玩家名称从存档恢复角色（#72）；
+    ``save_manager`` 可注入，默认用 ``SaveManager()`` 读写 ``data/saves``。
+    """
     chapter_map = board.load_map(chapter)
     session = build_local_session(chapter, player_count, chapter_map=chapter_map)
+    if load_save and save_manager is None:
+        save_manager = SaveManager()
     try:
         server = Server(
             session,
@@ -913,6 +948,8 @@ def host_game(
             port=port,
             require_start=True,
             reserve_host=True,
+            load_save=load_save,
+            save_manager=save_manager,
         ).start()
     except OSError as exc:
         message = f"无法在端口 {port} 开房：{exc}"

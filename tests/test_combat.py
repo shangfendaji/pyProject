@@ -18,22 +18,7 @@ from game.combat import (
 )
 from game.dice import RollResult
 from game.session import EnemyState
-
-
-class ScriptedRng:
-    """按给定序列返回 randint，并记录每次请求的范围。"""
-
-    def __init__(self, values):
-        self.values = list(values)
-        self.calls = []
-
-    def randint(self, a, b):
-        self.calls.append((a, b))
-        if not self.values:
-            raise AssertionError(f"随机序列已耗尽，仍然请求 randint({a}, {b})")
-        value = self.values.pop(0)
-        assert a <= value <= b
-        return value
+from tests._helpers import ScriptedRng
 
 
 def make_warrior(name="战士甲", seat=1):
@@ -190,6 +175,17 @@ def test_resolver_player_attack_hit_damages_enemy_with_strength():
     assert "命中" in result["log"][0] and "7" in result["log"][0]
     assert enemy.hp == 1
     assert rng.calls == [(1, 20), (1, 6)]
+
+
+def test_attack_log_labels_strength_only_on_damage():
+    """命中修正与伤害加值来源不同：力量不能被标成「命中修正」。"""
+    rng = ScriptedRng([10, 4])
+    resolver = CombatResolver(rng)
+
+    line = resolver.resolve("attack", make_warrior(), make_enemy())["log"][0]
+
+    assert "命中修正 +4" in line    # 战士命中修正
+    assert "（力量 +3）" in line    # 伤害加值来自力量
 
 
 def test_resolver_player_attack_critical_uses_max_damage():
@@ -387,28 +383,30 @@ def test_heal_is_capped_at_max_hp_and_reports_actual_amount():
     assert rng.calls == [(1, 6)]
 
 
-def test_heal_does_not_roll_when_target_is_full_hp():
+def test_heal_rejects_full_hp_target_without_rolling():
+    """满血目标属无效施放：抛 CombatError，状态机据此不消耗行动点。"""
     rng = ScriptedRng([])
     player = make_warrior()
     resolver = CombatResolver(rng)
 
-    result = resolver.resolve("heal", player, player)
+    with pytest.raises(CombatError, match="HP 已满"):
+        resolver.resolve("heal", player, player)
 
     assert player.hp == 28
-    assert "HP 已满" in result["log"][0]
     assert rng.calls == []
 
 
-def test_heal_does_not_roll_for_downed_target():
+def test_heal_rejects_downed_target_without_rolling():
+    """倒地目标要用复活而不是治疗，同样抛 CombatError。"""
     rng = ScriptedRng([])
     player = make_warrior()
     player.take_damage(999)
     resolver = CombatResolver(rng)
 
-    result = resolver.resolve("heal", player, player)
+    with pytest.raises(CombatError, match="无法治疗"):
+        resolver.resolve("heal", player, player)
 
     assert player.hp == 0 and player.down is True
-    assert "无法治疗" in result["log"][0]
     assert rng.calls == []
 
 

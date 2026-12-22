@@ -26,6 +26,9 @@ MENU_TOP = 180
 MENU_GAP = 64
 OPTION_TOP = 170
 OPTION_GAP = 56
+MODE_TOP = 338
+MODE_H = 44
+MODE_GAP = 16
 CONFIRM_Y = 430
 CONFIRM_W = 160
 CONFIRM_H = 44
@@ -61,6 +64,9 @@ ACTION_SINGLE = "start_single"
 ACTION_HOST = "start_host"
 ACTION_JOIN = "start_join"
 
+# 创建房间页的二选一：是否按玩家名称从存档恢复角色（默认新开）。
+MODE_OPTIONS = ((False, "新开游戏"), (True, "加载存档"))
+
 
 class MenuError(ValueError):
     """菜单参数不合法：人数、端口或地址越界。"""
@@ -74,6 +80,7 @@ class MenuAction:
     players: int = 2
     host: str = ""
     port: int = DEFAULT_PORT
+    load_save: bool = False
 
 
 def parse_address(text, default_port=DEFAULT_PORT):
@@ -103,6 +110,7 @@ class MainMenu:
         self.players = 2
         self.port_text = str(DEFAULT_PORT)
         self.address = ""
+        self.load_save = False
         self.error = ""
 
     # ---- 页面切换 ----
@@ -128,6 +136,11 @@ class MainMenu:
         if not low <= count <= high:
             raise MenuError(f"人数需在 {low}–{high} 之间：{count}")
         self.players = count
+        self.error = ""
+
+    def set_save_mode(self, load_save):
+        """创建房间页：True=加载存档（按名恢复角色），False=新开游戏。"""
+        self.load_save = bool(load_save)
         self.error = ""
 
     def port_value(self):
@@ -173,7 +186,10 @@ class MainMenu:
             return MenuAction(ACTION_SINGLE, players=self.players)
         if self.screen == SCREEN_CREATE:
             return MenuAction(
-                ACTION_HOST, players=self.players, port=self.port_value()
+                ACTION_HOST,
+                players=self.players,
+                port=self.port_value(),
+                load_save=self.load_save,
             )
         host, port = parse_address(self.address)
         return MenuAction(ACTION_JOIN, host=host, port=port)
@@ -191,6 +207,15 @@ def button_rects():
 
 def option_rect(index):
     return (BUTTON_X, OPTION_TOP + index * OPTION_GAP, BUTTON_W, BUTTON_H)
+
+
+def mode_rects():
+    """创建房间页「新开游戏 / 加载存档」两个按钮的矩形，键是 load_save。"""
+    width = (BUTTON_W - MODE_GAP) // 2
+    return {
+        load_save: (BUTTON_X + index * (width + MODE_GAP), MODE_TOP, width, MODE_H)
+        for index, (load_save, _) in enumerate(MODE_OPTIONS)
+    }
 
 
 def confirm_rect():
@@ -251,6 +276,11 @@ def render(canvas, menu):
             canvas.text(x + 150, y + 12, label, theme.text, size=20)
 
     if menu.screen == SCREEN_CREATE:
+        for load_save, label in MODE_OPTIONS:
+            x, y, w, h = mode_rects()[load_save]
+            fill = SELECTED if load_save == menu.load_save else BUTTON_COLOR
+            canvas.rect(x, y, w, h, fill, TEXT_COLOR)
+            canvas.text(x + 44, y + 10, label, TEXT_COLOR, size=18)
         port = menu.port_text or f"{DEFAULT_PORT}（默认）"
         canvas.text(MARGIN, 390, f"端口：{port}", theme.text, size=18)
 
@@ -289,6 +319,11 @@ def handle_click(position, menu):
         if _inside(option_rect(index), x, y):
             menu.set_players(count)
             return None
+    if menu.screen == SCREEN_CREATE:
+        for load_save, rect in mode_rects().items():
+            if _inside(rect, x, y):
+                menu.set_save_mode(load_save)
+                return None
     if _inside(confirm_rect(), x, y):
         return _confirm(menu)
     if _inside(back_rect(), x, y):
