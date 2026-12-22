@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from game import config
 from game.character import PlayerCharacter
 
 
@@ -35,6 +36,9 @@ class EventResult:
     message: str = ""
     heal: dict[int, int] = field(default_factory=dict)           # seat -> 恢复量
     damage: dict[int, int] = field(default_factory=dict)          # seat -> 扣血量
+    # 落地后的实际增减（受 max_hp 上限、hp 下限约束），供日志显示真实数值。
+    heal_applied: dict[int, int] = field(default_factory=dict)
+    damage_applied: dict[int, int] = field(default_factory=dict)
     grant_weapon: dict[int, str] = field(default_factory=dict)    # seat -> 武器名
     spawn_request: dict[str, list[Any]] = field(
         default_factory=lambda: {"enemies": []}
@@ -44,6 +48,13 @@ class EventResult:
     #   2) {"name": "Boss", "position": [x, y]}  —— 敌种名 + 指定出场坐标
     # event.py 仅校验 position 是 2 个整数列表；越界/阻挡由消费侧判定
     consumed: bool = True                                        # once 事件执行后标记消耗
+    # check 事件的检定详情（v1.4 两段式）：
+    #   natural 为 d20 自然值；critical 取 "大成功" / "大失败" / None；
+    #   dc / modifier 供上层拼可核对的检定日志。
+    natural: int | None = None
+    critical: str | None = None
+    dc: int | None = None
+    modifier: int | None = None
 
 
 class EventEngine:
@@ -87,6 +98,10 @@ class EventEngine:
             raise KeyError(f"未知事件：{event_id}")
         return self.events[event_id]
 
+    def is_check(self, event_id: str) -> bool:
+        """该事件是否为两段式 check 事件（需触发者确认后才掷骰）。"""
+        return self.get(event_id).get("kind") == "check"
+
     # ---- 执行 ----
 
     @staticmethod
@@ -123,7 +138,7 @@ class EventEngine:
         elif kind == "trap":
             result = self._run_trap(event_id, title, definition, trigger)
         elif kind == "check":
-            result = self._run_check(event_id, title, definition, trigger)
+            result = self._run_check(event_id, title, definition, trigger, party)
         else:
             raise ValueError(f"未知事件类型：{kind}")
 
@@ -136,14 +151,20 @@ class EventEngine:
         party: list[PlayerCharacter],
         consumed: set[str] | None,
     ) -> None:
-        """将 EventResult 落地：HP 增减 → party 角色；once 标记 → consumed 集合。"""
+        """将 EventResult 落地：HP 增减 → party 角色；once 标记 → consumed 集合。
+
+        同时把角色实际的恢复/扣减量记进 heal_applied / damage_applied，
+        使上层日志能显示真实数值（满血治疗会被截断为 0）。
+        """
         by_seat = {p.seat: p for p in party}
         for seat, amt in result.heal.items():
-            if seat in by_seat:
-                by_seat[seat].heal(amt)
+            member = by_seat.get(seat)
+            if member is not None:
+                result.heal_applied[seat] = member.heal(amt)
         for seat, amt in result.damage.items():
-            if seat in by_seat:
-                by_seat[seat].take_damage(amt)
+            member = by_seat.get(seat)
+            if member is not None:
+                result.damage_applied[seat] = member.take_damage(amt)
         for seat, weapon_name in result.grant_weapon.items():
             if seat in by_seat:
                 by_seat[seat].equip(weapon_name)
@@ -276,7 +297,8 @@ class EventEngine:
             consumed=self._default_once(definition),
         )
 
-    # check 属性名 -> PlayerCharacter 上实际属性的映射
+    # 旧事件数据的兼容映射：历史 JSON 可能用派生字段名（attack / ac 等）
+    # 作检定属性。新数据应直接写六大属性名（力量/敏捷/…），走 ability_mod。
     _CHECK_ATTR_MAP: dict[str, str] = {
         "attack": "attack",
         "strength": "strength",
@@ -291,30 +313,55 @@ class EventEngine:
         title: str,
         definition: dict,
         trigger: PlayerCharacter | None,
+        party: list[PlayerCharacter],
     ) -> EventResult:
+        """剧情检定：d20 + 属性调整 对抗 DC。
+
+        v1.4 大成功 / 大失败：自然 20 必成功且分支效果翻倍，自然 1 必失败且
+        分支惩罚翻倍，两者都无视修正。效果翻倍同时作用于 `target: self` 与
+        `target: all` 两类分支。未声明 `attribute` 时不加任何修正（纯 d20）。
+        """
         dc = definition.get("dc", 10)
-        attr = definition.get("attribute", "attack")
-        if trigger is not None:
-            mod = getattr(trigger, self._CHECK_ATTR_MAP.get(attr, attr), 0)
-            if isinstance(mod, str):
-                mod = 0
+        attr = definition.get("attribute")
+        if trigger is not None and attr:
+            if attr in config.ATTRIBUTES:
+                # v1.4 六大属性：走统一调整值，避免 getattr 取不到而恒为 0。
+                mod = trigger.ability_mod(attr)
+            else:
+                mod = getattr(trigger, self._CHECK_ATTR_MAP.get(attr, attr), 0)
+                if isinstance(mod, str):
+                    mod = 0
         else:
             mod = 0
-        roll = self.rng.randint(1, 20) + mod
-        success = roll >= dc
+
+        natural = self.rng.randint(1, 20)
+        if natural == 20:
+            success, multiplier, critical = True, 2, "大成功"
+        elif natural == 1:
+            success, multiplier, critical = False, 2, "大失败"
+        else:
+            success = natural + mod >= dc
+            multiplier, critical = 1, None
+
         branch_key = "on_success" if success else "on_failure"
         branch = definition.get(branch_key, {})
         msg = branch.get("message", "")
 
         heal: dict[int, int] = {}
         dmg: dict[int, int] = {}
-        target = branch.get("target", "self")
+        target_scope = branch.get("target", "self")
+        if target_scope == "all":
+            targets = list(party)
+        elif trigger is not None:
+            targets = [trigger]
+        else:
+            targets = []
 
-        if trigger is not None and target == "self":
-            if "heal" in branch:
-                heal[trigger.seat] = branch["heal"]
-            if "damage" in branch:
-                dmg[trigger.seat] = branch["damage"]
+        for member in targets:
+            if branch.get("heal"):
+                heal[member.seat] = branch["heal"] * multiplier
+            if branch.get("damage"):
+                dmg[member.seat] = branch["damage"] * multiplier
 
         return EventResult(
             event_id=event_id,
@@ -324,6 +371,10 @@ class EventEngine:
             heal=heal,
             damage=dmg,
             consumed=self._default_once(definition),
+            natural=natural,
+            critical=critical,
+            dc=dc,
+            modifier=mod,
         )
 
     # ---- 便捷查询 ----

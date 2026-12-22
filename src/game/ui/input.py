@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from game import config
 from game import session as session_module
 from game.lobby import HOST_SEAT
 from game.ui import render
@@ -137,6 +138,76 @@ def _attack_reachable(current, enemy, chapter_map):
     return render.can_reach_tile(current, chapter_map, (enemy_pos[0], enemy_pos[1]))
 
 
+_ABILITY_KEYS = ("1", "2", "3", "4", "5", "6", "7", "8", "9")
+
+
+def _nearest_enemy_index(player, enemies):
+    """离玩家最近的敌人下标（曼哈顿距离）；射程与视线交给状态机校验。"""
+    pos = player.get("pos")
+    if pos is None:
+        return None
+    best, best_distance = None, None
+    for index, enemy in enumerate(enemies):
+        enemy_pos = enemy.get("pos")
+        if enemy_pos is None:
+            continue
+        distance = abs(enemy_pos[0] - pos[0]) + abs(enemy_pos[1] - pos[1])
+        if best_distance is None or distance < best_distance:
+            best, best_distance = index, distance
+    return best
+
+
+def _neediest_ally(view):
+    """HP 比例最低且未满血的队友（含自己）；没有可治疗目标时返回 None。"""
+    best, best_ratio = None, None
+    for player in view.get("players", []):
+        if player.get("evacuated") or player.get("downed"):
+            continue
+        max_hp = player.get("max_hp") or 0
+        hp = player.get("hp", 0)
+        if max_hp <= 0 or hp >= max_hp:
+            continue
+        ratio = hp / max_hp
+        if best_ratio is None or ratio < best_ratio:
+            best, best_ratio = player.get("seat"), ratio
+    return best
+
+
+def _ability_intent(view, your_seat, index):
+    """数字键 → 技能/法术意图；目标自动选定（最近敌人 / 缺血最多的队友）。"""
+    player = None
+    if your_seat is not None:
+        player = render.player_by_seat(view, your_seat)
+    if player is None:
+        player = render.current_player(view)
+    if player is None:
+        return None
+
+    abilities = render.player_abilities(player)
+    if index >= len(abilities):
+        return None
+    action, entry = abilities[index]
+    intent = {"type": "action", "action": action}
+    intent[config.ABILITY_ACTIONS[action]["id_key"]] = entry["id"]
+
+    if entry.get("target_self"):
+        return intent
+    if entry["kind"] == "damage":
+        if view.get("phase") != session_module.PHASE_COMBAT:
+            return None
+        target = _nearest_enemy_index(player, view.get("enemies", []))
+        if target is None:
+            return None
+        intent["target"] = target
+        return intent
+
+    target_seat = _neediest_ally(view)
+    if target_seat is None:
+        return None
+    intent["target_seat"] = target_seat
+    return intent
+
+
 def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
     """鼠标点击 → 意图；点击未命中任何可操作目标时返回 None。
 
@@ -158,6 +229,12 @@ def handle_click(position, view, chapter_map, *, layout=None, your_seat=None):
 
     # 战斗/探索阶段：非当前座位玩家点地图不产生意图
     if your_seat is not None and view.get("current_seat") != your_seat:
+        return None
+
+    # 检定待确认：只允许点「结束回合」按钮放弃，其余点击不产生被拒的意图
+    if view.get("pending_check"):
+        if _inside(layout.end_turn_rect, x, y):
+            return {"type": "end_turn"}
         return None
 
     # 结束回合按钮
@@ -236,8 +313,20 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
     if your_seat is not None and view.get("current_seat") != your_seat:
         return None
 
+    # v1.4 两段式检定中间态：Enter/空格确认掷骰，Esc 放弃（防死锁）。
+    if view.get("pending_check"):
+        if key in ("enter", "return", "space"):
+            return {"type": "action", "action": "confirm_check"}
+        if key == "escape":
+            return {"type": "end_turn"}
+        return None
+
     if key in ("enter", "return"):
         return {"type": "end_turn"}
+
+    # v1.4：数字键施放技能/法术（序号与面板提示一致）
+    if key in _ABILITY_KEYS:
+        return _ability_intent(view, your_seat, _ABILITY_KEYS.index(key))
     if key == "e" and phase == session_module.PHASE_EXPLORE:
         current = render.current_player(view)
         if current is None:

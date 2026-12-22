@@ -230,9 +230,15 @@ def test_server_broadcasts_next_chapter_to_clients():
         client_b.connect()
 
         # 欢迎快照：连上即带 next_chapter，先于任何 intent。
-        assert wait_until(lambda: first and second)
-        assert first[0]["next_chapter"] == "chapter2"
-        assert second[0]["next_chapter"] == "chapter2"
+        # 只看 type=broadcast 的消息：client_b 加入触发的 lobby 广播可能先到，
+        # 而 lobby 消息本来就没有 next_chapter 键。
+        def has_welcome(messages):
+            return any(
+                m.get("type") == "broadcast" and m.get("next_chapter") == "chapter2"
+                for m in messages
+            )
+
+        assert wait_until(lambda: has_welcome(first) and has_welcome(second))
 
         # intent 结算广播：快照字段同样透传。
         # 只看 type=broadcast 的消息：client_b 加入引起的 lobby 广播可能晚到，
