@@ -561,3 +561,71 @@ def test_run_ui_returns_to_menu_when_over_action_is_set():
     result = main_module.run_ui(controller, pump=pump, frames=5)
 
     assert result == "to_menu"
+
+
+def test_remote_controller_shows_check_popup_and_confirms():
+    """联机两段式检定：Host 广播 pending_check 后客户端必须弹窗并可确认。
+
+    此前只有 LocalController 维护 popup，联机客户端不弹窗，而 Host 状态机
+    在 pending_check 期间拒绝一切其它意图 → 对局卡死。
+    """
+    chapter_map = board.load_map("chapter1")
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    session.step({"type": "action", "action": "investigate"})
+    view = dict(session.snapshot(), your_seat=1)
+    assert view["pending_check"] is not None
+
+    class FakeClient:
+        def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
+            self.sent = []
+
+        def connect(self, claim_token=None, name=None):
+            pass
+
+        def send_intent(self, intent):
+            self.sent.append(intent)
+
+        def close(self):
+            pass
+
+    controller = main_module.RemoteController(chapter_map)
+    controller.connect(("127.0.0.1", 1), client_factory=FakeClient)
+    client = controller.client
+    controller.on_broadcast(view)
+
+    assert controller.popup is not None
+    assert controller.popup["state"] == "prompt"
+    assert controller.popup["event_id"] == view["pending_check"]["event_id"]
+
+    controller.dispatch({"type": "ui", "action": "event_confirm"})
+    assert client.sent[-1] == {"type": "action", "action": "confirm_check"}
+
+    controller.dispatch({"type": "ui", "action": "event_cancel"})
+    assert client.sent[-1] == {"type": "end_turn"}
+
+
+def test_remote_controller_clears_popup_when_check_resolved():
+    """Host 结算后广播不再带 pending_check，客户端弹窗要跟着收起。"""
+    chapter_map = board.load_map("chapter1")
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    session.step({"type": "action", "action": "investigate"})
+    pending_view = session.snapshot()
+
+    controller = main_module.RemoteController(chapter_map)
+    controller.on_broadcast(pending_view)
+    assert controller.popup is not None
+
+    session.step({"type": "action", "action": "confirm_check"})
+    controller.on_broadcast(session.snapshot())
+
+    assert controller.popup is None

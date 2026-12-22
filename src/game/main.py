@@ -603,6 +603,10 @@ class RemoteController:
         # 竖卡再进来）；收到 character_created 后页面自动收起（spec 3.6）。
         self.creation_draft = None
         self.creation_closed = False
+        # 事件弹窗：联机同样由 Host 广播的 pending_check / pending_result 驱动。
+        # 之前只有单机控制器维护 popup，联机客户端永远不弹窗，而 Host 的
+        # 状态机在 pending_check 期间拒绝一切其它意图 → 对局卡死。
+        self.popup = None
         self._lock = threading.Lock()
 
     def connect(self, address, *, client_factory=Client, claim_token=None, name=None):
@@ -670,6 +674,19 @@ class RemoteController:
             with self._lock:
                 _toggle_expanded_card(self.expanded_cards, intent.get("seat"))
             return
+        if action == "event_confirm":
+            # 描述弹窗「确定（掷骰）」：两段式检定的第二段由 Host 结算。
+            self.dispatch({"type": "action", "action": "confirm_check"})
+            return
+        if action == "event_cancel":
+            # Esc 放弃检定：与单机同规则，结束本回合（Host 会清掉 pending_check）。
+            self.dispatch({"type": "end_turn"})
+            return
+        if action == "event_ack":
+            # 结果弹窗只关掉本机这一份；联机结果同时写进公共日志。
+            with self._lock:
+                self.popup = None
+            return
         draft = self.creation_draft
         if draft is None:
             return
@@ -685,6 +702,22 @@ class RemoteController:
             self.creation_closed = True
         elif action == "open_creation":
             self.creation_closed = False
+
+    def _sync_popup(self):
+        """联机：按 Host 广播的 pending_check / pending_result 维护弹窗视图。
+
+        与 `LocalController._sync_popup` 同源：联机不在本地结算，弹窗数据只能
+        来自广播快照，所以读 `self.view` 而不是本地 session。
+        """
+        view = self.view or {}
+        result = view.get("pending_result")
+        pending = view.get("pending_check")
+        if result:
+            self.popup = ui_popup.result_popup(result)
+        elif pending:
+            self.popup = ui_popup.prompt_popup(pending)
+        else:
+            self.popup = None
 
     def poll(self):
         """广播由 on_broadcast / on_disconnect 回调写入，无需轮询。"""
@@ -731,6 +764,9 @@ class RemoteController:
             if message.get("your_seat") is not None:
                 self.seat = message["your_seat"]
             self.notice = ""
+            # 只有对局快照会带 phase；大厅/角色等消息不要动弹窗。
+            if message.get("phase") is not None:
+                self._sync_popup()
 
     def _mark_character_created(self, message):
         """竖卡切到「已创建」；自己的创建界面随之收起（3.6 的唯一事实源）。"""
