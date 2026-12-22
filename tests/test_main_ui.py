@@ -10,6 +10,9 @@ from game import board
 from game import main as main_module
 from game import menu as menu_module
 from game import session as session_module
+from game.character import PlayerCharacter
+from game.event import EventEngine
+from game.session import GameSession
 
 pygame = pytest.importorskip("pygame")
 
@@ -332,6 +335,33 @@ def test_run_menu_single_flow_returns_action():
     action = main_module.run_menu(pump=pump, frames=10)
 
     assert action == menu_module.MenuAction(menu_module.ACTION_SINGLE, players=1)
+
+
+def test_escape_with_pending_check_cancels_instead_of_quitting():
+    """检定待确认时 Esc 不退出进程，而是转成「放弃检定」。"""
+    chapter_map = board.load_map("chapter1")
+    player = PlayerCharacter("玩家1", "战士", 1, x=5, y=8)
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[player],
+        event_engine=EventEngine("chapter1"),
+    )
+    session.step({"type": "action", "action": "investigate"})
+    controller = main_module.LocalController(session, chapter_map)
+    layout = main_module.ui_render.make_layout(chapter_map)
+    assert controller.view["pending_check"] is not None
+
+    keep_going = main_module._handle_event(
+        pygame,
+        controller,
+        chapter_map,
+        layout,
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE),
+    )
+
+    assert keep_going is True              # 不再直接关窗退出
+    assert session.pending_check is None   # Esc 被当作放弃检定
 
 
 def test_run_menu_escape_on_main_screen_quits():

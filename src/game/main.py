@@ -60,7 +60,8 @@ QUIT = "quit"
 
 HELP_TEXT = (
     "指令：move <x> <y>（走到相邻格）、investigate（调查当前格）、"
-    "attack <敌人序号>、heal/revive <seat>、end（结束回合）、quit（退出）"
+    "confirm（确认检定）、attack <敌人序号>、heal/revive <seat>、"
+    "end（结束回合）、quit（退出）"
 )
 
 
@@ -471,10 +472,11 @@ def _handle_event(pygame, controller, chapter_map, layout, event):
     """把一条 pygame 事件转成意图并交给控制器；返回是否继续主循环。"""
     if event.type == pygame.QUIT:
         return False
-    # 结束页 Esc 不直接退进程，让 handle_key 拦截成 over→quit
+    # 结束页 Esc 不直接退进程，让 handle_key 拦截成 over→quit；
+    # 检定待确认时也不退出，交给 handle_key 转成「放弃检定」。
     if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
         view = getattr(controller, "view", None) or {}
-        if view.get("phase") != PHASE_OVER:
+        if view.get("phase") != PHASE_OVER and not view.get("pending_check"):
             return False
     if getattr(controller, "finished", False):
         # 断线后本局结束：不再把输入发给 Host，只保留提示并等待关窗。

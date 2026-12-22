@@ -308,19 +308,20 @@ class GameSession:
             party=self.players,
             consumed=self.consumed_events,
         )
-        # 引擎抛错时保留中间态，触发者可以重试确认。
-        self.pending_check = None
         if result is None:
+            self.pending_check = None
             raise SessionError(f"事件已结算过：{pending['event_id']}")
 
         log = [f"{player.name} 确认了检定"]
         log.extend(self._check_detail_log(result))
         enemies = (result.spawn_request or {}).get("enemies") or []
         if enemies:
+            # 进战斗若抛错，中间态保留，触发者可以重试确认。
             log.extend(self._enter_combat(enemies, self._position(player)))
-            if self.phase == PHASE_COMBAT:
-                log.append("进入战斗阶段")
-                return self._broadcast(log)
+        self.pending_check = None
+        if enemies and self.phase == PHASE_COMBAT:
+            log.append("进入战斗阶段")
+            return self._broadcast(log)
         return self._finish_turn(log)
 
     def _check_detail_log(self, result):
@@ -359,6 +360,8 @@ class GameSession:
         存在意义是防死锁——若客户端没有实现确认入口，玩家仍能用 end_turn
         跳过，事件保留为可再次调查。
         """
+        if self.pending_check is None:
+            raise SessionError("当前没有等待确认的检定")
         player = self._require_current_player()
         event_id = self.pending_check["event_id"]
         self.pending_check = None
@@ -652,6 +655,9 @@ class GameSession:
     # ---- 战斗阶段 ----
 
     def _step_combat(self, intent):
+        if self.pending_check is not None:
+            # 正常流程不会出现（检定只在探索阶段产生）；防御注入的异常状态。
+            raise SessionError("有检定等待确认，请先确认")
         kind = intent.get("type")
         if kind == "move":
             return self._handle_move(intent)  # 移动不换人（可继续 attack）
