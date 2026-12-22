@@ -203,8 +203,14 @@ class MainMenu:
                 self.append_name(char)
             return
         if self.screen == SCREEN_CREATE:
+            char = normalize_input(char)
+            if not char or not char.isascii():
+                return
             self.port_text = (self.port_text + char)[:5]
         elif self.screen == SCREEN_JOIN:
+            char = normalize_input(char)
+            if not char or not char.isascii():
+                return
             if len(self.address) >= 40:
                 return
             caret = min(self.address_caret, len(self.address))
@@ -323,6 +329,21 @@ def caret_index_from_x(text, offset_x, size):
         if offset_x < used:
             return index
     return len(text)
+
+
+# 中文输入法直接打出来的全角符号/数字：地址与端口只认 ASCII，先归一化再收下，
+# 否则玩家在中文状态下敲「：」「１」会被静默丢掉，看起来就是「输不进去」。
+_FULLWIDTH_CHARS = {
+    "：": ":", "；": ":", ";": ":",
+    "。": ".", "．": ".", "·": ".",
+    "－": "-", "—": "-", "／": "/", "　": "",
+}
+_FULLWIDTH_CHARS.update({chr(0xFF10 + digit): str(digit) for digit in range(10)})
+
+
+def normalize_input(char):
+    """把全角字符还原成 ASCII；空白类返回空串。"""
+    return _FULLWIDTH_CHARS.get(char, char)
 
 
 def confirm_rect():

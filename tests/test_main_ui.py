@@ -629,3 +629,18 @@ def test_remote_controller_clears_popup_when_check_resolved():
     controller.on_broadcast(session.snapshot())
 
     assert controller.popup is None
+
+
+def test_menu_key_text_accepts_fullwidth_and_shifted_semicolon():
+    """中文输入法下冒号要能进地址：全角「；」放行 + Shift+; 直接当冒号。"""
+    class Event:
+        def __init__(self, key, unicode):
+            self.key = key
+            self.unicode = unicode
+
+    assert main_module._menu_key_text(pygame, Event(pygame.K_SEMICOLON, "；")) == "；"
+    assert main_module._menu_key_text(pygame, Event(pygame.K_SEMICOLON, ";")) == ";"
+    # unicode 为空时按物理键位兜底：分号/冒号键都给冒号，字母给 ASCII
+    assert main_module._menu_key_fallback(pygame, pygame.K_SEMICOLON) == ":"
+    assert main_module._menu_key_fallback(pygame, pygame.K_COLON) == ":"
+    assert main_module._menu_key_fallback(pygame, pygame.K_a) == "a"
