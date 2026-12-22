@@ -194,10 +194,13 @@ class GameSession:
 
     def _step_explore(self, intent):
         kind = intent.get("type")
-        # 两段式检定中间态：只有触发者的「确认」能推进，其余指令一律拒绝。
+        # 两段式检定中间态：确认推进；end_turn 视为放弃（防止客户端未实现
+        # 确认入口时整局卡死）；其余指令一律拒绝。
         if self.pending_check is not None:
             if kind == "action" and intent.get("action") == "confirm_check":
                 return self._handle_confirm_check()
+            if kind == "end_turn":
+                return self._cancel_pending_check()
             raise SessionError("有检定等待确认，请先确认")
         if kind == "move":
             return self._handle_move(intent)
@@ -248,11 +251,14 @@ class GameSession:
 
         # 两段式检定：check 事件先进入待确认中间态，不掷骰也不标记消耗。
         if self._event_is_check(cell.event_id):
+            definition = self.event_engine.get(cell.event_id)
+            title = definition.get("title", cell.event_id)
             self.pending_check = {
                 "event_id": cell.event_id,
                 "trigger_seat": player.seat,
+                "title": title,
+                "description": definition.get("description", ""),
             }
-            title = self.event_engine.get(cell.event_id).get("title", cell.event_id)
             return self._broadcast([
                 f"{player.name} 调查了 {position}",
                 f"「{title}」需要检定，等待 {player.name} 确认…",
@@ -296,13 +302,14 @@ class GameSession:
                 f"只有触发者可以确认检定：seat {pending['trigger_seat']}"
             )
 
-        self.pending_check = None
         result = self.event_engine.run(
             pending["event_id"],
             trigger=player,
             party=self.players,
             consumed=self.consumed_events,
         )
+        # 引擎抛错时保留中间态，触发者可以重试确认。
+        self.pending_check = None
         if result is None:
             raise SessionError(f"事件已结算过：{pending['event_id']}")
 
@@ -345,6 +352,17 @@ class GameSession:
             name = target.name if target is not None else f"seat {seat}"
             lines.append(f"{name} 实际受到 {amount} 点伤害")
         return lines
+
+    def _cancel_pending_check(self):
+        """放弃待确认的检定：不掷骰、不标记消耗，直接结束当前回合。
+
+        存在意义是防死锁——若客户端没有实现确认入口，玩家仍能用 end_turn
+        跳过，事件保留为可再次调查。
+        """
+        player = self._require_current_player()
+        event_id = self.pending_check["event_id"]
+        self.pending_check = None
+        return self._finish_turn([f"{player.name} 暂时放弃了检定：{event_id}"])
 
     def _handle_use_ability(self, player, action, intent, finish):
         """使用技能/法术：解析目标 → resolver 结算 → 消耗本次行动。

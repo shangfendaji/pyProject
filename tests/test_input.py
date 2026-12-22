@@ -3,6 +3,7 @@
 from game import session
 from game.board import load_map
 from game.character import PlayerCharacter
+from game.event import EventEngine
 from game.main import build_local_session
 from game.session import GameSession
 from game.ui import input as input_module
@@ -40,6 +41,29 @@ def tile_center(layout, x, y):
 
 def panel_row_center(row_rect):
     return (row_rect[0] + 80, row_rect[1] + row_rect[3] // 2)
+
+
+def test_handle_key_confirms_pending_check():
+    """两段式检定中间态：Enter 确认、Esc 放弃、其他按键不产生意图。"""
+    chapter_map = load_map("chapter1")
+    game_session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    game_session.step({"type": "action", "action": "investigate"})
+    view = game_session.snapshot()
+    assert view["pending_check"] is not None
+
+    assert input_module.handle_key("enter", view, chapter_map) == {
+        "type": "action",
+        "action": "confirm_check",
+    }
+    assert input_module.handle_key("escape", view, chapter_map) == {
+        "type": "end_turn"
+    }
+    assert input_module.handle_key("d", view, chapter_map) is None
 
 
 def test_click_adjacent_tile_returns_move_intent():

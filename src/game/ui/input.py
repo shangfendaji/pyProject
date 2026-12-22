@@ -236,6 +236,14 @@ def handle_key(key, view, chapter_map, *, layout=None, your_seat=None):
     if your_seat is not None and view.get("current_seat") != your_seat:
         return None
 
+    # v1.4 两段式检定中间态：Enter/空格确认掷骰，Esc 放弃（防死锁）。
+    if view.get("pending_check"):
+        if key in ("enter", "return", "space"):
+            return {"type": "action", "action": "confirm_check"}
+        if key == "escape":
+            return {"type": "end_turn"}
+        return None
+
     if key in ("enter", "return"):
         return {"type": "end_turn"}
     if key == "e" and phase == session_module.PHASE_EXPLORE:

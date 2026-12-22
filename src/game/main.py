@@ -122,6 +122,9 @@ def parse_intent(command):
         return {"type": "move", "path": [[x, y]]}
     if head == "investigate":
         return {"type": "action", "action": "investigate"}
+    if head in ("confirm", "ok"):
+        # v1.4 两段式检定：确认后掷骰结算。
+        return {"type": "action", "action": "confirm_check"}
     if head == "attack" and len(args) == 1:
         try:
             target = int(args[0])
@@ -150,6 +153,10 @@ def parse_address(text, default_port=DEFAULT_PORT):
 def render_view(view, write):
     """把状态机广播快照渲染成文本。"""
     write(f"—— {view['phase']} ——")
+    pending = view.get("pending_check")
+    if pending:
+        title = pending.get("title", pending.get("event_id", ""))
+        write(f"！ 等待确认：「{title}」—— 输入 confirm 掷骰，end 放弃")
     if view["phase"] == PHASE_COMBAT:
         for enemy in view["enemies"]:
             state = "倒地" if enemy["down"] else f"HP {enemy['hp']}/{enemy['max_hp']}"

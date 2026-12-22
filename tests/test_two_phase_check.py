@@ -64,9 +64,26 @@ class TestPhaseOne:
         game.step({"type": "action", "action": "investigate"})
 
         with pytest.raises(SessionError, match="等待确认"):
-            game.step({"type": "end_turn"})
-        with pytest.raises(SessionError, match="等待确认"):
             game.step({"type": "move", "path": [(1, 0)]})
+
+    def test_end_turn_cancels_pending_without_rolling(self):
+        """放弃检定：不掷骰、不标记消耗，防止客户端无确认入口时卡死。"""
+        game, _engine, rng = make_session(20)
+        game.step({"type": "action", "action": "investigate"})
+
+        snapshot = game.step({"type": "end_turn"})
+
+        assert game.pending_check is None
+        assert rng.calls == 0
+        assert CHECK_EVENT_ID not in game.consumed_events
+        assert any("放弃" in line for line in snapshot["log"])
+
+    def test_pending_check_exposes_title_and_description(self):
+        game, _engine, _rng = make_session(20)
+        snapshot = game.step({"type": "action", "action": "investigate"})
+        pending = snapshot["pending_check"]
+        assert pending["title"] == "古老石碑"
+        assert pending["description"]   # 非空，供弹窗层展示
 
 
 # ---------------------------------------------------------------------------
