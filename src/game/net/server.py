@@ -65,7 +65,7 @@ class Server:
         require_start=False,
         reserve_host=False,
         host_token=None,
-        load_saves=False,
+        load_save=False,
         save_manager=None,
     ):
         if max_clients < 1:
@@ -74,8 +74,8 @@ class Server:
         self.host = host
         self.port = port
         self.max_clients = max_clients
-        # load_saves：读档房——开局前按玩家名称从存档找回角色（#72）。
-        self.load_saves = bool(load_saves)
+        # load_save：读档房——开局前按玩家名称从存档找回角色（#72）。
+        self.load_save = bool(load_save)
         self.save_manager = save_manager
         # require_start：开局前拒绝对局意图（正式房间由 host_game 打开）。
         # 单人调试房没有准备阶段，自动关闭门禁。
@@ -97,10 +97,12 @@ class Server:
         self._accept_thread = None
         self._clients = []
         self._closed = threading.Event()
-        # _state_lock 保护 _clients；_turn_lock 串行化状态机结算，避免并发意图交错。
+        # 三把锁互不嵌套争用：_state_lock 保护 _clients/大厅，_turn_lock 串行化状态机
+        # 结算，_event_lock 保护事件弹窗。需要同时持有时按 _turn_lock → _state_lock →
+        # _event_lock 的顺序；事件处理器先取 _state_lock 快照座位，再取 _event_lock。
         self._state_lock = threading.Lock()
         self._turn_lock = threading.Lock()
-        # 事件弹窗：_event_lock 保护弹窗状态；_event_settle 是 Host 掷骰的结算回调。
+        # 事件弹窗：_event_settle 是 Host 掷骰的结算回调。
         self._event_lock = threading.Lock()
         self.event_popup = event_popup.EventPopup()
         self._event_settle = None
@@ -356,7 +358,7 @@ class Server:
                     else:
                         # 开局后、started 广播前把入房名称写回角色，快照即带新名字。
                         self._apply_seat_names(seats)
-            if error is None and self.load_saves:
+            if error is None and self.load_save:
                 # 读档房：按名恢复角色也放在 _turn_lock 内，广播前完成替换。
                 self._restore_characters(seats)
         if error is not None:
@@ -384,7 +386,7 @@ class Server:
 
     @property
     def room_mode(self):
-        return MODE_LOAD if self.load_saves else MODE_NEW
+        return MODE_LOAD if self.load_save else MODE_NEW
 
     def _save_manager(self):
         if self.save_manager is None:
@@ -425,7 +427,7 @@ class Server:
 
     def _seat_has_save(self, seat):
         """本连接名称在存档中是否存在（只有读档房会查存档）。"""
-        if not self.load_saves or seat is None:
+        if not self.load_save or seat is None:
             return False
         name = self.lobby.name_of(seat)
         if not name:
@@ -477,6 +479,10 @@ class Server:
         """触发者确定掷骰：校验座位 → Host 结算 → 广播 ``event_result``。"""
         with self._state_lock:
             seat = self.lobby.seat_of(conn)
+            seats = self.lobby.occupied_seats
+        if seat is None:
+            self._send(conn, {"type": ERROR, "message": "未加入房间"})
+            return
         error = None
         confirmed = None
         result_message = None
@@ -487,11 +493,9 @@ class Server:
                     raise event_popup.PopupError("事件结算未接入")
                 try:
                     payload = self._event_settle()
-                except Exception as exc:  # 结算失败不改弹窗状态，触发者重试即可
+                except SessionError as exc:  # 结算失败不改弹窗状态，触发者重试即可
                     error = f"事件结算失败：{exc}"
                 else:
-                    with self._state_lock:
-                        seats = self.lobby.occupied_seats
                     result_message = self.event_popup.set_result(payload, seats)
             except event_popup.PopupError as exc:
                 error = str(exc)

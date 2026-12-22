@@ -220,7 +220,7 @@ def test_failed_settlement_keeps_prompt_state(room):
     server, first, second = room
 
     def broken():
-        raise RuntimeError("骰子坏了")
+        raise session_module.SessionError("骰子坏了")
 
     open_prompt(server, settle=broken)
     assert second.recv_until(is_type("event_prompt")) is not None

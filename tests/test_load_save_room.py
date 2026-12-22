@@ -105,7 +105,7 @@ def test_load_save_room_restores_character_by_name(tmp_path):
     manager = SaveManager(save_dir=tmp_path)
     write_save(manager, "爱丽丝", role="法师")
     server = Server(
-        make_session(), port=0, load_saves=True, save_manager=manager
+        make_session(), port=0, load_save=True, save_manager=manager
     ).start()
     try:
         host, host_welcome = join_room(server, "爱丽丝")
@@ -140,7 +140,7 @@ def test_new_game_room_broadcasts_new_mode_and_keeps_created_characters(tmp_path
     manager = SaveManager(save_dir=tmp_path)
     write_save(manager, "爱丽丝", role="法师")
     server = Server(
-        make_session(), port=0, load_saves=False, save_manager=manager
+        make_session(), port=0, load_save=False, save_manager=manager
     ).start()
     try:
         host, host_welcome = join_room(server, "爱丽丝")
@@ -204,7 +204,7 @@ def test_host_game_wires_load_save_into_server(monkeypatch, tmp_path):
         is True
     )
 
-    assert captured["load_saves"] is True
+    assert captured["load_save"] is True
     assert captured["save_manager"] is manager
 
 

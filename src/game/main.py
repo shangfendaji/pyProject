@@ -825,7 +825,7 @@ def host_game(
             port=port,
             require_start=True,
             reserve_host=True,
-            load_saves=load_save,
+            load_save=load_save,
             save_manager=save_manager,
         ).start()
     except OSError as exc:

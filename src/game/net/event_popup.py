@@ -138,7 +138,7 @@ class EventPopup:
 
     @property
     def all_acked(self):
-        return self._required <= self.acked
+        return self._required.issubset(self.acked)
 
     def close_message(self):
         return {
