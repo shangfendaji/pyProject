@@ -263,6 +263,33 @@ def test_local_controller_two_stage_popup_round_trip():
     assert game.pending_result is None
 
 
+def test_esc_cancels_prompt_without_leaving_check():
+    chapter_map = load_map("chapter1")
+    game = make_check_session(15)
+    controller = main_module.LocalController(game, chapter_map)
+    controller.dispatch({"type": "action", "action": "investigate"})
+    assert controller.popup["state"] == ui_popup.POPUP_PROMPT
+
+    # Esc = 放弃检定（与对局里的既有规则一致），弹窗收起、不留下结果。
+    controller.dispatch({"type": "ui", "action": "event_cancel"})
+
+    assert controller.popup is None
+    assert game.pending_check is None and game.pending_result is None
+
+
+def test_esc_only_closes_demo_popup():
+    chapter_map = load_map("chapter1")
+    game = make_check_session(15)
+    controller = main_module.LocalController(game, chapter_map)
+    controller.open_debug_popup()
+
+    controller.dispatch({"type": "ui", "action": "event_cancel"})
+
+    assert controller.popup is None
+    # 样例弹窗不碰状态机。
+    assert game.pending_check is None and game.pending_result is None
+
+
 def test_f5_demo_popup_walks_both_stages():
     chapter_map = load_map("chapter1")
     game = make_check_session(15)
@@ -408,3 +435,20 @@ def test_run_ui_popup_confirm_then_ack_closes():
     assert controller.popup is None
     assert game.pending_check is None and game.pending_result is None
     assert CHECK_EVENT_ID in game.consumed_events
+
+
+def test_run_ui_popup_escape_does_not_quit():
+    pygame = pytest.importorskip("pygame")
+    chapter_map = load_map("chapter1")
+    game = make_check_session(15)
+    controller = main_module.LocalController(game, chapter_map)
+    controller.dispatch({"type": "action", "action": "investigate"})
+
+    esc = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+    # 第二、三帧给空事件：Esc 若结束主循环，弹窗不会被收起。
+    pump = scripted_pump([[esc], [], []])
+
+    main_module.run_ui(controller, pump=pump, frames=3)
+
+    assert controller.popup is None
+    assert game.pending_check is None

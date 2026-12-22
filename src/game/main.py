@@ -409,7 +409,7 @@ class LocalController:
 
     def open_debug_popup(self):
         """F5：打开样例两段式弹窗，显式走完描述 → 掷骰 → 结果 → 确认。"""
-        if self.popup is not None:
+        if self.popup is not None or self.view.get("phase") == PHASE_OVER:
             return
         self._demo_popup = True
         self.popup = ui_popup.prompt_popup(
@@ -513,6 +513,19 @@ class LocalController:
             clear()
         self._sync_popup()
 
+    def _cancel_popup(self):
+        """Esc：样例/结果态直接收起；描述态的真实检定按既有规则放弃（结束回合）。"""
+        if self.popup is None:
+            return
+        if self._demo_popup or self.session.pending_check is None:
+            self._ack_popup()
+            return
+        try:
+            self.view = self.session.step({"type": "end_turn"})
+        except SessionError as exc:
+            self.notice = f"非法操作：{exc}"
+        self._sync_popup()
+
     def _show_demo_result(self):
         """样例弹窗的固定掷骰结果：d20=15 + 感知 2 = 17 对抗 DC 12（成功）。"""
         self.popup = ui_popup.result_popup(
@@ -557,6 +570,8 @@ class LocalController:
             return
         if action == "event_confirm":
             self._confirm_popup()
+        elif action == "event_cancel":
+            self._cancel_popup()
         elif action == "event_ack":
             self._ack_popup()
 
@@ -952,13 +967,15 @@ def _handle_create_event(pygame, controller, draft, layout, event):
 
 
 def _handle_popup_event(pygame, controller, popup, layout, event):
-    """事件弹窗页事件：点底部按钮 / Enter 确认；Esc 关窗。"""
+    """事件弹窗页事件：点底部按钮 / Enter 确认；Esc 收起弹窗而不是退出游戏。"""
     if event.type == pygame.QUIT:
         return False
     your_seat = getattr(controller, "seat", None)
     if event.type == pygame.KEYDOWN:
         if event.key == pygame.K_ESCAPE:
-            return False
+            # 样例弹窗直接收起；真实检定沿用对局里「Esc 放弃检定」的规则。
+            controller.dispatch({"type": "ui", "action": "event_cancel"})
+            return True
         intent = ui_input.handle_popup_key(
             pygame.key.name(event.key), popup, your_seat=your_seat
         )

@@ -1480,7 +1480,10 @@ def render_popup(canvas, popup, *, layout=None, your_seat=None, notice=None):
         theme.accent if clickable else theme.muted,
         theme.tile_outline,
     )
-    canvas.text(bx + 44, by + 12, label, theme.on_accent, size=16)
+    canvas.text(
+        _centered_text_x(layout.button_rect, label, 16), by + 12,
+        label, theme.on_accent, size=16,
+    )
 
     if notice:
         canvas.text(content_x, layout.notice_y, notice, theme.danger, size=14)
