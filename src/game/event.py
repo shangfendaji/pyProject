@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from game import config
 from game.character import PlayerCharacter
 
 
@@ -322,9 +323,13 @@ class EventEngine:
         dc = definition.get("dc", 10)
         attr = definition.get("attribute", "attack")
         if trigger is not None:
-            mod = getattr(trigger, self._CHECK_ATTR_MAP.get(attr, attr), 0)
-            if isinstance(mod, str):
-                mod = 0
+            if attr in config.ATTRIBUTES:
+                # v1.4 六大属性：走统一调整值，避免 getattr 取不到而恒为 0。
+                mod = trigger.ability_mod(attr)
+            else:
+                mod = getattr(trigger, self._CHECK_ATTR_MAP.get(attr, attr), 0)
+                if isinstance(mod, str):
+                    mod = 0
         else:
             mod = 0
 
@@ -352,9 +357,9 @@ class EventEngine:
             targets = []
 
         for member in targets:
-            if "heal" in branch:
+            if branch.get("heal"):
                 heal[member.seat] = branch["heal"] * multiplier
-            if "damage" in branch:
+            if branch.get("damage"):
                 dmg[member.seat] = branch["damage"] * multiplier
 
         return EventResult(

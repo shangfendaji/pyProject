@@ -247,7 +247,6 @@ def test_confirm_check_can_start_combat():
 def test_critical_doubles_effect_for_all_targets(tmp_path):
     """大成功翻倍要覆盖 target: all 分支，而不只是 self。"""
     import json
-
     data = {
         "name": "临时章节",
         "events": {
@@ -274,3 +273,60 @@ def test_critical_doubles_effect_for_all_targets(tmp_path):
 
     assert result.critical == "大成功"
     assert result.heal == {1: 6, 2: 6}   # 3 × 2，覆盖全队
+
+
+def test_check_attribute_supports_v14_abilities(tmp_path):
+    """v1.4 六大属性名作为检定属性时走 ability_mod，而不是恒为 0。"""
+    import json
+
+    data = {
+        "name": "属性检定",
+        "events": {
+            "E_ATTR": {
+                "title": "感知检定",
+                "kind": "check",
+                "dc": 10,
+                "attribute": "感知",
+                "on_success": {"target": "self", "heal": 2, "message": "通过。"},
+                "on_failure": {"target": "self", "damage": 2, "message": "失败。"},
+            }
+        },
+    }
+    (tmp_path / "attr.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    engine = EventEngine("attr", events_dir=tmp_path, rng=FixedRng(12))
+    player = make_player()   # 战士感知 8 → 调整 -1
+
+    result = engine.run("E_ATTR", trigger=player, party=[player], consumed=set())
+
+    assert result.modifier == -1     # 走 ability_mod，而不是回退成 0
+    assert result.heal == {1: 2}     # 12 - 1 = 11 ≥ DC 10，成功
+
+
+def test_check_zero_amount_branch_is_not_logged_as_zero(tmp_path):
+    """分支数值为 0 时不应产生「实际恢复 0 点」这类噪音记录。"""
+    import json
+
+    data = {
+        "name": "空效果",
+        "events": {
+            "E_ZERO": {
+                "title": "无事发生",
+                "kind": "check",
+                "dc": 5,
+                "attribute": "attack",
+                "on_success": {"target": "self", "heal": 0, "message": "什么都没发生。"},
+            }
+        },
+    }
+    (tmp_path / "zero.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    engine = EventEngine("zero", events_dir=tmp_path, rng=FixedRng(15))
+    player = make_player()
+
+    result = engine.run("E_ZERO", trigger=player, party=[player], consumed=set())
+
+    assert result.heal == {}
+    assert result.heal_applied == {}

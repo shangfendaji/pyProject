@@ -410,6 +410,8 @@ class CombatResolver:
     ) -> str:
         """治疗类：目标无效（倒地/满血）时不消耗资源，有效才扣费并掷治疗骰。"""
         prefix = f"{actor.name} 使用{label} {entry['name']} 治疗 {target.name}："
+        if not hasattr(target, "heal"):
+            raise CombatError(f"{target.name} 不是可治疗的目标。")
         if target.down:
             return f"{prefix}目标已倒地，无法治疗，需要先复活。"
         if target.hp >= target.max_hp:
@@ -466,7 +468,7 @@ class CombatResolver:
         prefix = f"{actor.name} 使用{label} {entry['name']} 攻击 {target.name}："
         attr = entry["attribute"]
         if attack.is_fumble:
-            return f"{prefix}d20=1，大失败，必定未命中（AC {attack.target_ac}）。"
+            return f"{prefix}d20=1，失手，必定未命中（AC {attack.target_ac}）。"
         if not attack.hit:
             return (
                 f"{prefix}d20={attack.natural} + {attr}调整 {modifier:+d} = "

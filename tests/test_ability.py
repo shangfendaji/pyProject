@@ -238,6 +238,14 @@ class TestAbilityHeal:
         # 体质12 → 调整 +1：5+1=6
         assert actor.hp == 16
 
+    def test_heal_skill_on_enemy_raises(self):
+        """治疗类技能打敌人属误用，应报 CombatError 而不是 AttributeError。"""
+        actor = warrior()
+        enemy = make_enemy()
+        resolver = CombatResolver(rng=FixedRng())
+        with pytest.raises(CombatError, match="不是可治疗"):
+            resolver.resolve("skill", actor, enemy, "bandage")
+
     def test_heal_full_hp_costs_nothing(self):
         """目标满血属于无效施放：既不掷骰也不消耗体力。"""
         actor = warrior()
