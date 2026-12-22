@@ -152,7 +152,8 @@ class GameSession:
     # ---- 有效玩家抽象（消除 duplicated code + shotgun surgery） ----
 
     def _alive_players(self) -> list:
-        """未撤离的玩家（含倒地者）——敌人 AI 选目标、寻路障碍、回合轮转共用。"""
+        """未撤离的玩家（含倒地者）——敌人 AI 选目标、寻路障碍、回合轮转、
+        事件结算（已撤离者完全退出对局）共用。"""
         return [p for p in self.players if not p.evacuated]
 
     def _active_seats(self) -> list[int]:
