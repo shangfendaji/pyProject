@@ -386,6 +386,21 @@ class TestSessionAbilityActions:
         assert healer.mana == healer.max_mana - cost   # 治疗术按数据表消耗魔力
         assert healer.stamina == healer.max_stamina    # 体力不动
 
+    def test_downed_target_is_reported_before_range(self):
+        """伤害类与治疗类一致：先判目标（已倒地）再判射程。"""
+        cells = {(x, y): Cell() for x in range(6) for y in range(3)}
+        actor = warrior()
+        actor.x, actor.y = 0, 0
+        enemy = make_enemy(hp=0)
+        enemy.x, enemy.y = 5, 0        # 远超强力打击射程 1，且已倒地
+        resolver = CombatResolver(rng=FixedRng())
+        resolver.bind_cells(cells)
+
+        with pytest.raises(CombatError, match="已倒地"):
+            resolver.resolve("skill", actor, enemy, "power_strike")
+
+        assert actor.stamina == 22
+
     def test_out_of_range_skill_spends_nothing(self):
         """射程/视线不通过时既不扣资源也不掷骰。"""
         cells = {(x, y): Cell() for x in range(6) for y in range(3)}

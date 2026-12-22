@@ -54,7 +54,7 @@ class TestPhaseOne:
         assert game.pending_check is not None
         assert game.pending_check["event_id"] == CHECK_EVENT_ID
         assert game.pending_check["trigger_seat"] == player.seat
-        assert rng.calls == 0                       # 尚未掷骰
+        assert rng.calls == []                       # 尚未掷骰
         assert CHECK_EVENT_ID not in game.consumed_events
         assert snapshot["pending_check"]["event_id"] == CHECK_EVENT_ID
         assert any("等待" in line for line in snapshot["log"])
@@ -74,7 +74,7 @@ class TestPhaseOne:
         snapshot = game.step({"type": "end_turn"})
 
         assert game.pending_check is None
-        assert rng.calls == 0
+        assert rng.calls == []
         assert CHECK_EVENT_ID not in game.consumed_events
         assert any("放弃" in line for line in snapshot["log"])
 
@@ -100,7 +100,7 @@ class TestPhaseTwo:
 
         game.step({"type": "action", "action": "confirm_check"})
 
-        assert rng.calls == 1
+        assert len(rng.calls) == 1
         assert game.pending_check is None
         assert CHECK_EVENT_ID in game.consumed_events
         assert player.hp == 16                  # 成功分支 +6
@@ -116,7 +116,7 @@ class TestPhaseTwo:
 
         with pytest.raises(SessionError, match="只有触发者"):
             game.step({"type": "action", "action": "confirm_check"})
-        assert rng.calls == 0                   # 掷骰仍未发生
+        assert rng.calls == []                   # 掷骰仍未发生
 
     def test_confirm_without_pending_raises(self):
         game, _engine, _rng = make_session()
@@ -319,6 +319,35 @@ def test_check_attribute_supports_v14_abilities(tmp_path):
 
     assert result.modifier == -1     # 走 ability_mod，而不是回退成 0
     assert result.heal == {1: 2}     # 12 - 1 = 11 ≥ DC 10，成功
+
+
+def test_check_without_attribute_uses_plain_d20(tmp_path):
+    """未声明 attribute 时不加任何修正（纯 d20），不再回退到旧的 attack。"""
+    import json
+
+    data = {
+        "name": "无属性检定",
+        "events": {
+            "E_PLAIN": {
+                "title": "纯运气",
+                "kind": "check",
+                "dc": 10,
+                "on_success": {"target": "self", "heal": 1},
+                "on_failure": {"target": "self", "damage": 1},
+            }
+        },
+    }
+    (tmp_path / "plain.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    engine = EventEngine("plain", events_dir=tmp_path, rng=FixedRng(8))
+    player = make_player()   # 战士命中修正 +4，旧默认会把 8 抬成 12
+
+    result = engine.run("E_PLAIN", trigger=player, party=[player], consumed=set())
+
+    assert result.modifier == 0
+    assert result.damage == {1: 1}   # d20=8 < DC 10
+    assert result.heal == {}
 
 
 def test_check_zero_amount_branch_is_not_logged_as_zero(tmp_path):

@@ -177,6 +177,17 @@ def test_resolver_player_attack_hit_damages_enemy_with_strength():
     assert rng.calls == [(1, 20), (1, 6)]
 
 
+def test_attack_log_labels_strength_only_on_damage():
+    """命中修正与伤害加值来源不同：力量不能被标成「命中修正」。"""
+    rng = ScriptedRng([10, 4])
+    resolver = CombatResolver(rng)
+
+    line = resolver.resolve("attack", make_warrior(), make_enemy())["log"][0]
+
+    assert "命中修正 +4" in line    # 战士命中修正
+    assert "（力量 +3）" in line    # 伤害加值来自力量
+
+
 def test_resolver_player_attack_critical_uses_max_damage():
     rng = ScriptedRng([20])
     resolver = CombatResolver(rng)

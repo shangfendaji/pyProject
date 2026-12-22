@@ -185,14 +185,16 @@ def _format_attack(
     defender: str,
     outcome: AttackOutcome,
     *,
+    damage_dice: str,
     modifier_label: str = "命中修正",
-    damage_dice: str = "",
+    damage_modifier_label: str = "力量",
 ) -> str:
     """把一次攻击结果写成中文日志（不暴露随机源内部状态）。
 
     普通武器攻击与技能/法术共用这一份格式：`header` 是「谁在攻击」的前缀，
-    `modifier_label` 区分武器的「命中修正」与技能法术的「力量/智力调整」，
-    `damage_dice` 只用于显示骰型（如 ``1d8``）。
+    `modifier_label` / `damage_modifier_label` 分别标注命中修正与伤害加值的
+    来源（武器的「命中修正」+「力量」，技能法术的「力量/智力调整」），
+    `damage_dice` 显示骰型（如 ``1d8``）。
     """
     attack = outcome.attack
     prefix = f"{header} {defender}："
@@ -206,7 +208,11 @@ def _format_attack(
     damage = outcome.damage
     if damage is None:
         return f"{prefix}命中 AC {attack.target_ac}。"
-    detail = f"（{modifier_label} {damage.strength:+d}）" if damage.strength else ""
+    detail = (
+        f"（{damage_modifier_label} {damage.strength:+d}）"
+        if damage.strength
+        else ""
+    )
     if attack.is_critical:
         return (
             f"{prefix}自然 20，暴击，命中 AC {attack.target_ac}；"
@@ -301,7 +307,7 @@ class CombatResolver:
             self.rng,
         )
         if outcome.hit and outcome.damage is not None:
-            enemy.hp = max(0, enemy.hp - outcome.damage.total)
+            self._apply_damage(enemy, outcome.damage.total)
         return _format_attack(
             f"{player.name} 攻击", enemy.name, outcome,
             damage_dice=player.damage_dice,
@@ -331,7 +337,7 @@ class CombatResolver:
             self.rng,
         )
         if outcome.hit and outcome.damage is not None:
-            target.take_damage(outcome.damage.total)
+            self._apply_damage(target, outcome.damage.total)
         return [
             _format_attack(
                 f"{enemy.name} 攻击", target.name, outcome,
@@ -411,6 +417,8 @@ class CombatResolver:
             self._require_healable(target, prefix)
             self._check_ability_range(actor, target, entry, label)
             return self._use_heal(actor, prefix, target, entry, modifier, action)
+        if getattr(target, "down", False):
+            raise CombatError(f"{target.name} 已倒地，不能成为攻击目标。")
         self._check_ability_range(actor, target, entry, label)
         return self._use_damage(actor, header, target, entry, modifier, action)
 
@@ -445,6 +453,15 @@ class CombatResolver:
         return int(get_enemy_template(target.name)["ac"])
 
     @staticmethod
+    def _apply_damage(target: Any, amount: int) -> None:
+        """落地伤害：角色走 `take_damage`（含倒地判定），敌人直接扣 HP 并截到 0。"""
+        take_damage = getattr(target, "take_damage", None)
+        if callable(take_damage):
+            take_damage(amount)
+        else:
+            target.hp = max(0, target.hp - amount)
+
+    @staticmethod
     def _spend_ability_cost(
         actor: "PlayerCharacter", action: str, cost: int
     ) -> None:
@@ -469,9 +486,7 @@ class CombatResolver:
         self, actor: Any, header: str, target: Any, entry: dict,
         modifier: int, action: str,
     ) -> str:
-        """伤害类：校验目标 → 扣费 → d20 命中 → 伤害骰，任一步失败都不掷骰。"""
-        if getattr(target, "down", False):
-            raise CombatError(f"{target.name} 已倒地，不能成为攻击目标。")
+        """伤害类：目标已由 `_use_ability` 校验通过，这里扣费并掷命中/伤害骰。"""
         self._spend_ability_cost(actor, action, int(entry["cost"]))
         outcome = resolve_attack(
             modifier,
@@ -481,12 +496,11 @@ class CombatResolver:
             self.rng,
         )
         if outcome.hit and outcome.damage is not None:
-            if hasattr(target, "take_damage"):
-                target.take_damage(outcome.damage.total)
-            else:
-                target.hp = max(0, target.hp - outcome.damage.total)
+            self._apply_damage(target, outcome.damage.total)
+        attribute_label = f"{entry['attribute']}调整"
         return _format_attack(
             f"{header} 攻击", target.name, outcome,
-            modifier_label=f"{entry['attribute']}调整",
             damage_dice=entry["damage_dice"],
+            modifier_label=attribute_label,
+            damage_modifier_label=attribute_label,
         )
