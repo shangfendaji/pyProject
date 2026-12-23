@@ -154,6 +154,89 @@ def test_render_result_popup_shows_big_roll_and_outcome():
     assert all(label not in texts for label in ("大成功", "大失败"))
 
 
+class ImageCanvas(RecordingCanvas):
+    """记录 image 调用并假装绘制成功的画布。"""
+
+    def __init__(self):
+        super().__init__()
+        self.images = []
+
+    def image(self, x, y, path, *, size=48, width=None, height=None):
+        self.images.append((x, y, path, size, width, height))
+        return True
+
+
+def test_prompt_popup_draws_stone_illustration_in_image_rect():
+    popup = ui_popup.prompt_popup(
+        {
+            "event_id": CHECK_EVENT_ID,
+            "title": "古老石碑",
+            "description": "石碑上刻着晦涩的符文。",
+            "trigger_seat": 1,
+        },
+        EventEngine("chapter1").get(CHECK_EVENT_ID),
+    )
+    canvas = ImageCanvas()
+
+    layout = render.render_popup(canvas, popup, your_seat=1)
+
+    assert len(canvas.images) == 1
+    x, y, path, _size, width, height = canvas.images[0]
+    assert path.endswith("event_stone.png")
+    # 插图铺满图片区，按 3:1 的图片区尺寸绘制（不拉伸变形）。
+    assert (x, y) == layout.image_rect[:2]
+    assert (width, height) == (layout.image_rect[2], layout.image_rect[3])
+    assert abs(width / height - 3.0) < 0.1
+    # 画了图就不再画占位文字。
+    assert "事件插图" not in " ".join(text for text, *_ in canvas.texts)
+
+
+def test_result_popup_also_shows_same_illustration():
+    popup = ui_popup.result_popup(
+        {
+            "event_id": CHECK_EVENT_ID,
+            "title": "古老石碑",
+            "trigger_seat": 1,
+            "roll": None,
+            "success": True,
+            "outcome": "success",
+            "outcome_label": "成功",
+            "text": "你读懂了符文。",
+        }
+    )
+    canvas = ImageCanvas()
+
+    render.render_popup(canvas, popup)
+
+    assert len(canvas.images) == 1
+    assert canvas.images[0][2].endswith("event_stone.png")
+
+
+def test_popup_without_illustration_keeps_placeholder():
+    popup = ui_popup.prompt_popup({"event_id": "E_UNKNOWN", "trigger_seat": 1})
+    canvas = ImageCanvas()
+
+    render.render_popup(canvas, popup)
+
+    assert canvas.images == []
+    assert "事件插图" in " ".join(text for text, *_ in canvas.texts)
+
+
+def test_popup_layout_keeps_rows_above_button():
+    """图片区加高到 3:1 后，四行结果表不能压到按钮上。"""
+    popup = ui_popup.prompt_popup(
+        {"event_id": CHECK_EVENT_ID, "trigger_seat": 1},
+        EventEngine("chapter1").get(CHECK_EVENT_ID),
+    )
+    layout = render.make_popup_layout(popup)
+
+    last_row_bottom = max(
+        rect[1] + rect[3] for _label, _text, rect in layout.branch_rows
+    )
+    assert last_row_bottom < layout.notice_y
+    assert layout.notice_y < layout.button_rect[1]
+
+
 # ---- 输入 ----
 
 

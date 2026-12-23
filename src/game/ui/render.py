@@ -77,6 +77,22 @@ ROLE_BG_FALLBACK = {
 }
 UNREADY_CARD_BG = DEFAULT_THEME.lobby_unready   # #0c0f10（未准备竖卡暗色底）
 
+# 事件弹窗插图：事件 id -> assets/ 下的文件名（1184×400，约 3:1）。
+# 缺图的事件保持「事件插图」占位，不影响弹窗布局。
+EVENT_IMAGE_FILES = {
+    "E_004": "event_stone.png",          # 古老石碑
+    "DEBUG_CHECK": "event_stone.png",    # F5 调试样例（同一块石碑）
+}
+
+
+def event_image_path(event_id):
+    """事件 id → 弹窗插图绝对路径；没有配图或文件缺失时返回 None。"""
+    filename = EVENT_IMAGE_FILES.get(event_id)
+    if filename is None:
+        return None
+    path = _os.path.join(_ASSETS_ROOT, filename)
+    return path if _os.path.isfile(path) else None
+
 
 def role_asset_path(role):
     """角色职业名 → PNG 文件绝对路径；找不到返回 None。"""
@@ -1540,9 +1556,9 @@ def _draw_ability_row(canvas, entry, rect, checked, cost_label):
 # ---- 事件弹窗（v1.4 两段式，spec 3.2 / 3.4）----
 
 POPUP_CARD_WIDTH = 640
-POPUP_CARD_HEIGHT = 480
+POPUP_CARD_HEIGHT = 560
 POPUP_PAD = 24
-POPUP_IMAGE_HEIGHT = 120
+POPUP_IMAGE_HEIGHT = 200      # 图片区 592×200（约 3:1），与插图素材同比例不拉伸
 POPUP_ROW_HEIGHT = 34
 POPUP_BUTTON_W = 200
 POPUP_BUTTON_H = 44
@@ -1627,10 +1643,16 @@ def render_popup(canvas, popup, *, layout=None, your_seat=None, notice=None):
     content_x = cx + POPUP_PAD
     content_w = cw - 2 * POPUP_PAD
 
-    # 图片区：事件插画位（素材未提供时用面板底占位，保持 spec 的自上而下顺序）。
+    # 图片区：事件插画位；没配图（或图片加载失败）时退回面板底占位，
+    # 保持 spec 的自上而下顺序不变。
     ix, iy, iw, ih = layout.image_rect
     canvas.rect(ix, iy, iw, ih, theme.background, theme.tile_outline)
-    canvas.text(ix + 16, iy + 12, "事件插图", theme.muted, size=14)
+    cover = event_image_path(popup.get("event_id"))
+    drawn = (
+        canvas.image(ix, iy, cover, width=iw, height=ih) if cover else False
+    )
+    if not drawn:
+        canvas.text(ix + 16, iy + 12, "事件插图", theme.muted, size=14)
     canvas.text(
         content_x, layout.title_y,
         popup.get("title") or "事件", theme.text, size=22,
