@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os as _os
 from dataclasses import dataclass
 
 from game import config
@@ -27,18 +28,55 @@ MARGIN = 40
 BUTTON_W = 360
 BUTTON_H = 48
 BUTTON_X = (WIDTH - BUTTON_W) // 2
-MENU_TOP = 180
-MENU_GAP = 64
+MENU_TOP = 196
+MENU_GAP = 56
 OPTION_TOP = 170
 OPTION_GAP = 56
 MODE_TOP = 338
 MODE_H = 44
 MODE_GAP = 16
-NAME_TOP = 384
+NAME_TOP = 372
 NAME_H = 40
 CONFIRM_Y = 430
 CONFIRM_W = 160
 CONFIRM_H = 44
+
+# 背景图（整窗铺满）与内容面板：图上是彩色插画，文字与按钮要垫一层半透明
+# 面板才读得清；面板用主题的 panel_bg（浅色），文字沿用 theme.text 的深色。
+MENU_BG_FILE = "menu_bg.png"
+MENU_PANEL = (150, 150, 420, 350)   # 首页按钮区面板
+PAGE_PANEL = (24, 72, 672, 430)     # 参数页（人数 / 地址）面板
+PANEL_ALPHA = 225            # 面板底色 alpha（偏实，保证按钮与文字清晰）
+
+_ASSETS_ROOT = _os.path.normpath(
+    _os.path.join(_os.path.dirname(__file__), "..", "..", "assets")
+)
+
+
+def background_path():
+    """主菜单背景图 ``assets/menu_bg.png`` 的绝对路径；缺图返回 None。"""
+    path = _os.path.join(_ASSETS_ROOT, MENU_BG_FILE)
+    return path if _os.path.isfile(path) else None
+
+
+def _alpha_rect(canvas, rect, color, alpha):
+    """半透明矩形；画布没有 alpha 能力时退回不透明，保证内容仍可读。"""
+    x, y, w, h = rect
+    draw = getattr(canvas, "rect_alpha", None)
+    if callable(draw):
+        draw(x, y, w, h, color, alpha)
+    else:
+        canvas.rect(x, y, w, h, color, None)
+
+
+def _text_width(text, size):
+    """粗估文本宽度（中文按全宽、ASCII 按 0.55 宽），用于按钮文字居中。"""
+    return sum(size if ord(char) > 127 else int(size * 0.55) for char in text)
+
+
+def _centered_x(text, size, rect):
+    x, _y, w, _h = rect
+    return x + max(0, (w - _text_width(text, size)) // 2)
 
 # 旧模块级颜色常量：仅供兼容，新代码勿引用（绘制请用 active_theme()）。
 # 这些是默认主题的快照值，切主题后不会跟着变。
@@ -367,45 +405,61 @@ def _options(menu):
 # ---- 渲染（最小画布接口：clear / rect / text）----
 
 
+def _draw_background(canvas):
+    """整窗铺满背景图；画布不支持画图或缺图时保留纯色底。"""
+    path = background_path()
+    if path is None:
+        return
+    cover = getattr(canvas, "image_cover", None)
+    if callable(cover):
+        cover(0, 0, path, WIDTH, HEIGHT)
+        return
+    image = getattr(canvas, "image", None)
+    if callable(image):
+        image(0, 0, path, width=WIDTH, height=HEIGHT)
+
+
 def render(canvas, menu):
     """把菜单画到画布上；返回窗口尺寸 (width, height)。"""
     theme = active_theme()
     canvas.clear(theme.background)
-    canvas.text(
-        MARGIN,
-        36,
-        f"{config.GAME_NAME} v{config.VERSION}",
-        theme.text,
-        size=30,
-    )
+    _draw_background(canvas)
+    # 作品标题直接用背景图上的大标题，不再叠加文字。
 
     if menu.screen == SCREEN_MENU:
-        canvas.text(MARGIN, 110, "请选择开局方式（点击按钮）", theme.muted, size=18)
+        _alpha_rect(canvas, MENU_PANEL, theme.panel_bg, PANEL_ALPHA)
+        canvas.text(
+            MENU_PANEL[0] + 24, 164, "请选择开局方式（点击按钮）", theme.muted, size=16
+        )
         for key, label in MENU_BUTTONS:
             x, y, w, h = button_rects()[key]
-            canvas.rect(x, y, w, h, theme.button, theme.text)
-            canvas.text(x + 130, y + 12, label, theme.text, size=22)
+            canvas.rect(x, y, w, h, theme.button, theme.card_outline)
+            canvas.text(
+                _centered_x(label, 22, (x, y, w, h)), y + 11, label,
+                theme.text, size=22,
+            )
         x, y, w, h = name_rect()
         fill = theme.selected if menu.name_editing else theme.button
-        canvas.rect(x, y, w, h, fill, theme.text)
+        canvas.rect(x, y, w, h, fill, theme.card_outline)
         # 编辑态在名称末尾追加一条竖线当光标（闪烁由 caret_on 控制）。
         caret = "|" if menu.name_editing and menu.caret_on else ""
         shown = f"{menu.name}{caret}" or "（留空则不发送名称）"
         canvas.text(x + 12, y + 10, f"玩家名称：{shown}", theme.text, size=18)
         canvas.text(
-            MARGIN, y + h + 6, "点击名称行编辑，回车结束输入", theme.muted, size=14
+            x + 12, y + h + 6, "点击名称行编辑，回车结束输入", theme.muted, size=13
         )
         # 开局失败后重开菜单时，把上一轮的错误留在首页底部。
         if menu.error:
             _draw_error(canvas, menu.error, theme)
         return WIDTH, HEIGHT
 
+    _alpha_rect(canvas, PAGE_PANEL, theme.panel_bg, PANEL_ALPHA)
     canvas.text(MARGIN, 100, SCREEN_TITLES[menu.screen], theme.text, size=24)
     if menu.screen == SCREEN_JOIN:
         canvas.text(MARGIN, 132, "Host 地址", theme.text, size=18)
         x, y, w, h = join_input_rect()
         # 输入框：空着时显示灰色占位提示；有内容时在光标位置插一条竖线。
-        canvas.rect(x, y, w, h, theme.button, theme.text)
+        canvas.rect(x, y, w, h, theme.button, theme.card_outline)
         if menu.address:
             caret = min(menu.address_caret, len(menu.address))
             shown = menu.address
@@ -426,24 +480,32 @@ def render(canvas, menu):
         for index, (count, label) in enumerate(_options(menu)):
             x, y, w, h = option_rect(index)
             fill = theme.selected if count == menu.players else theme.button
-            canvas.rect(x, y, w, h, fill, theme.text)
-            canvas.text(x + 150, y + 12, label, theme.text, size=20)
+            canvas.rect(x, y, w, h, fill, theme.card_outline)
+            canvas.text(
+                _centered_x(label, 20, (x, y, w, h)), y + 11, label,
+                theme.text, size=20,
+            )
 
     if menu.screen == SCREEN_CREATE:
         for load_save, label in MODE_OPTIONS:
             x, y, w, h = mode_rects()[load_save]
-            fill = SELECTED if load_save == menu.load_save else BUTTON_COLOR
-            canvas.rect(x, y, w, h, fill, TEXT_COLOR)
-            canvas.text(x + 44, y + 10, label, TEXT_COLOR, size=18)
+            fill = theme.selected if load_save == menu.load_save else theme.button
+            canvas.rect(x, y, w, h, fill, theme.card_outline)
+            canvas.text(
+                _centered_x(label, 18, (x, y, w, h)), y + 10, label,
+                theme.text, size=18,
+            )
         port = menu.port_text or f"{DEFAULT_PORT}（默认）"
         canvas.text(MARGIN, 390, f"端口：{port}", theme.text, size=18)
 
     x, y, w, h = confirm_rect()
     canvas.rect(x, y, w, h, theme.accent, None)
-    canvas.text(x + 52, y + 12, "开始", theme.on_accent, size=18)
+    canvas.text(_centered_x("开始", 18, (x, y, w, h)), y + 12, "开始",
+                theme.on_accent, size=18)
     x, y, w, h = back_rect()
-    canvas.rect(x, y, w, h, theme.button, theme.text)
-    canvas.text(x + 52, y + 12, "返回", theme.text, size=18)
+    canvas.rect(x, y, w, h, theme.button, theme.card_outline)
+    canvas.text(_centered_x("返回", 18, (x, y, w, h)), y + 12, "返回",
+                theme.text, size=18)
 
     if menu.error:
         _draw_error(canvas, menu.error, theme)

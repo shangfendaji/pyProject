@@ -1892,3 +1892,39 @@ class PygameCanvas:
             return False
         self.screen.blit(sur, (x, y))
         return True
+
+    def image_cover(self, x, y, path, width, height):
+        """铺满并居中裁切地画一张图（整窗背景用，不拉伸变形）。
+
+        先把图按「较大缩放比」等比放大到能盖住目标框，再裁掉超出的边。
+        找不到文件返回 False，调用方保留纯色底。
+        """
+        import os
+        pygame = self._pygame
+        if not path or not os.path.isfile(path):
+            return False
+        if not hasattr(self, "_covers"):
+            self._covers = {}
+        cache_key = (path, width, height)
+        if cache_key not in self._covers:
+            try:
+                source = pygame.image.load(path)
+                source_w, source_h = source.get_size()
+                scale = max(width / source_w, height / source_h)
+                target = (
+                    max(width, int(source_w * scale + 0.5)),
+                    max(height, int(source_h * scale + 0.5)),
+                )
+                scaled = pygame.transform.smoothscale(source, target)
+                left = (target[0] - width) // 2
+                top = (target[1] - height) // 2
+                self._covers[cache_key] = scaled.subsurface(
+                    (left, top, width, height)
+                ).copy()
+            except Exception:
+                self._covers[cache_key] = None
+        sur = self._covers[cache_key]
+        if sur is None:
+            return False
+        self.screen.blit(sur, (x, y))
+        return True
