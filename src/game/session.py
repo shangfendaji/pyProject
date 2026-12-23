@@ -197,6 +197,10 @@ class GameSession:
         """处理一条玩家意图，返回广播给所有客户端的结果。"""
         if self.phase == PHASE_OVER:
             raise SessionError("对局已结束")
+        # 结果弹窗「确定」：纯展示数据，任何阶段、任何玩家都能收起，不推进回合。
+        if intent.get("type") == "action" and intent.get("action") == "ack_result":
+            self.clear_pending_result()
+            return self._broadcast([])
         if self.phase == PHASE_COMBAT:
             return self._step_combat(intent)
         return self._step_explore(intent)
