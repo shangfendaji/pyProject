@@ -1194,6 +1194,17 @@ def _draw_info_band(canvas, x, y, w, h, color):
             canvas.rect(x, top, w, height, color, None)
 
 
+def _draw_unready_scrim(canvas, rect):
+    """未准备蒙版：在同张立绘上压一层暗色，状态可辨又不丢立绘。"""
+    x, y, w, h = rect
+    color = active_theme().lobby_unready
+    alpha_rect = getattr(canvas, "rect_alpha", None)
+    if callable(alpha_rect):
+        alpha_rect(x, y, w, h, color, 170)
+    else:
+        canvas.rect(x, y, w, h, color, None)
+
+
 def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
     """画一张等待房间竖卡：Host 边框/创建者、已准备职业背景、未准备暗色、空位。"""
     theme = active_theme()
@@ -1221,26 +1232,26 @@ def _draw_vertical_card(canvas, rect, seat, player, *, your_seat=None):
         )
         return
 
-    if ready:
-        # 先铺职业渐变打底，再叠立绘（assets/bg_*.png，缺图时渐变就是卡面）。
-        _draw_role_gradient(canvas, (x, y, w, h), role)
-        background = role_background_path(role)
-        drawn = False
-        if background and hasattr(canvas, "image"):
-            try:
-                drawn = canvas.image(
-                    x, y, background, size=w, width=w, height=h
-                )
-            except TypeError:
-                # 记录画布/旧画布的 image 只有 size 参数。
-                drawn = canvas.image(x, y, background, size=min(w, h))
-        if not drawn:
-            # 没有立绘素材时退回方形角色图，至少能看到是谁。
-            _draw_lobby_role_art(canvas, (x, y, w, h), role)
-    else:
-        canvas.rect(x, y, w, h, theme.lobby_unready, theme.tile_outline)
-        # 未准备仍是暗色底 + 方形角色图（spec 3.1 的「未准备显示暗色底」）。
+    # 准备前后统一用高清职业大图（assets/bg_*.png）：先渐变打底，再铺满立绘；
+    # 未准备在立绘上叠一层暗色蒙版区分状态（spec 3.1 的「未准备显示暗色底」）。
+    _draw_role_gradient(canvas, (x, y, w, h), role)
+    background = role_background_path(role)
+    drawn = False
+    if background and hasattr(canvas, "image"):
+        try:
+            drawn = canvas.image(
+                x, y, background, size=w, width=w, height=h
+            )
+        except TypeError:
+            # 记录画布/旧画布的 image 只有 size 参数。
+            drawn = canvas.image(x, y, background, size=min(w, h))
+    if not drawn:
+        # 没有大图素材时退回方形角色图，至少能看到是谁。
+        if not ready:
+            canvas.rect(x, y, w, h, theme.lobby_unready, theme.tile_outline)
         _draw_lobby_role_art(canvas, (x, y, w, h), role)
+    elif not ready:
+        _draw_unready_scrim(canvas, (x, y, w, h))
 
     # Host 青色边框画在背景之上，任何状态都醒目。
     if host:
