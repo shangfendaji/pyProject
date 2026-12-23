@@ -231,6 +231,14 @@ def test_clearing_result_popup_drops_it_from_broadcast():
 
 
 
+def test_every_mapped_event_illustration_exists():
+    """登记了插图的事件，素材文件必须真实存在（防止改文件名后静默退回占位）。"""
+    for event_id, filename in render.EVENT_IMAGE_FILES.items():
+        path = render.event_image_path(event_id)
+        assert path is not None, event_id
+        assert path.endswith(filename)
+
+
 def test_reward_result_popup_renders_label_without_roll():
     """奖励 / 陷阱弹窗没有骰点：只画结论标签与结果文字。"""
     popup = ui_popup.result_popup(
