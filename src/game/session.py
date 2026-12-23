@@ -54,11 +54,12 @@ class SessionError(RuntimeError):
     """非法指令：违反回合、地形或阶段约束。"""
 
 
-# 非检定事件（reward / trap）的单段结果弹窗：kind -> (结论标签, 是否正面)。
+# 非检定事件的单段结果弹窗：kind -> (结论标签, 是否正面)。
 # 与 check 事件的结果弹窗共用一套视图形状，只是没有骰点。
 EVENT_POPUP_LABELS = {
     "reward": ("奖励", True),
     "trap": ("陷阱", False),
+    "combat": ("遭遇", False),
 }
 
 
@@ -290,20 +291,25 @@ class GameSession:
         if result.message:
             log.append(result.message)
 
-        # 奖励 / 陷阱类事件没有掷骰，调查即结算，直接弹单段结果弹窗；
-        # 其余事件（战斗）不弹结果弹窗，顺手清掉上一轮可能残留的弹窗数据。
-        if result.kind in EVENT_POPUP_LABELS:
-            self.pending_result = self._event_popup_view(result, player.seat)
-        else:
-            self.pending_result = None
-
         enemies = (result.spawn_request or {}).get("enemies") or []
         if enemies:
             log.extend(self._enter_combat(enemies, position))
             if self.phase == PHASE_COMBAT:
+                self._set_event_popup(result, player.seat)
                 log.append("进入战斗阶段")
                 return self._broadcast(log)
+        self._set_event_popup(result, player.seat)
         return self._finish_turn(log)
+
+    def _set_event_popup(self, result, seat):
+        """奖励 / 陷阱 / 遭遇事件弹单段结果弹窗；其余事件清空残留弹窗。
+
+        放在结算成功之后调用，战斗进不了场（摆位失败）时不会留下错误弹窗。
+        """
+        if result.kind in EVENT_POPUP_LABELS:
+            self.pending_result = self._event_popup_view(result, seat)
+        else:
+            self.pending_result = None
 
     @staticmethod
     def _amounts_truncated(result):
@@ -405,7 +411,11 @@ class GameSession:
         """
         label, positive = EVENT_POPUP_LABELS.get(result.kind, ("事件", True))
         text = result.message
-        if self._amounts_truncated(result):
+        if result.kind == "combat":
+            summary = self._spawn_summary(result)
+            if summary:
+                text = f"{text}（{summary}）" if text else summary
+        elif self._amounts_truncated(result):
             text = "；".join(self._applied_lines(result))
         return {
             "event_id": result.event_id,
@@ -417,6 +427,19 @@ class GameSession:
             "outcome_label": label,
             "text": text,
         }
+
+    @staticmethod
+    def _spawn_summary(result):
+        """遭遇弹窗的敌情摘要：``杂兵×2、射手×1``（同名合并，保持出场顺序）。"""
+        names = [
+            item.get("name") if isinstance(item, dict) else item
+            for item in (result.spawn_request or {}).get("enemies") or []
+        ]
+        counts: dict[str, int] = {}
+        for name in names:
+            if name:
+                counts[name] = counts.get(name, 0) + 1
+        return "、".join(f"{name}×{count}" for name, count in counts.items())
 
     def _applied_lines(self, result):
         """实际增减量（受 HP 上下限约束）的日志行，供结果弹窗与结算日志共用。"""

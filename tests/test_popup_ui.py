@@ -8,6 +8,7 @@
 import pytest
 
 from game import main as main_module
+from game import session as session_module
 from game.board import Cell, load_map
 from game.character import PlayerCharacter
 from game.event import EventEngine
@@ -209,6 +210,37 @@ def test_reward_popup_reports_applied_amount_when_hp_capped():
     session.step({"type": "action", "action": "investigate"})
 
     assert session.pending_result["text"] == "玩家1 实际恢复 0 点 HP"
+
+
+def test_combat_event_opens_encounter_popup_and_enters_combat():
+    """伏兵：调查即结算进战斗，同时弹「遭遇」弹窗并带上敌情摘要。"""
+    chapter_map = load_map("chapter1")
+    cells = {
+        position: Cell(terrain=cell.terrain, markers=set(), event_id=None)
+        for position, cell in chapter_map.cells.items()
+    }
+    cells[(1, 1)] = Cell(event_id="E_003")
+    player = PlayerCharacter("玩家1", "战士", 1, x=1, y=1)
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[player],
+        event_engine=EventEngine("chapter1"),
+    )
+
+    broadcast = session.step({"type": "action", "action": "investigate"})
+
+    popup = session.pending_result
+    assert popup["event_id"] == "E_003"
+    assert popup["outcome"] == "combat"
+    assert popup["outcome_label"] == "遭遇"
+    assert popup["success"] is False
+    assert popup["roll"] is None
+    assert "杂兵×2" in popup["text"]
+    assert "射手×1" in popup["text"]
+    assert session.phase == session_module.PHASE_COMBAT
+    assert broadcast["phase"] == session_module.PHASE_COMBAT
+    assert broadcast["pending_result"] == popup
 
 
 def test_check_event_still_waits_for_confirm_without_result_popup():
