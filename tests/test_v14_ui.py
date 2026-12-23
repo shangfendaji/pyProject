@@ -288,11 +288,12 @@ def test_lobby_vertical_card_states():
         if x == card2[0] and w == card2[2] and fill is not None
     }
     assert render.role_background_color("游侠") in ready_fills
-    # 已准备用立绘（assets/bg_*.png）铺满竖卡；未准备退回方形角色图。
+    # 准备前后都用高清职业大图（assets/bg_*.png）铺满竖卡。
     drawn_paths = [path for _x, _y, path, _size, _w, _h in canvas.images]
     assert render.role_background_path("游侠") in drawn_paths
     assert render.role_background_path("战士") in drawn_paths
-    assert render.role_asset_path("法师") in drawn_paths
+    assert render.role_background_path("法师") in drawn_paths
+    assert render.role_asset_path("法师") not in drawn_paths
     # Host 竖卡有青色边框。
     card1 = render.lobby_card_rect(0, layout)
     assert any(
@@ -317,7 +318,7 @@ def test_lobby_card_art_follows_seat_role_not_seat_order():
 
     paths = [path for _x, _y, path, _size, _w, _h in canvas.images]
     assert render.role_background_path("法师") in paths
-    assert render.role_asset_path("医师") in paths
+    assert render.role_background_path("医师") in paths
     assert render.role_background_path("战士") not in paths
     texts = " ".join(text for text, *_ in canvas.texts)
     assert "法师 · 已准备" in texts
