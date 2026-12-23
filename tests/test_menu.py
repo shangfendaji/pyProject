@@ -55,7 +55,7 @@ def test_default_screen_is_menu_with_title_and_three_buttons():
     menu_module.render(canvas, menu)
 
     assert menu.screen == SCREEN_MENU
-    assert any(config.GAME_NAME in text and config.VERSION in text for text in canvas.texts)
+    # 标题直接用背景图上的大标题，界面不再叠文字版本行。
     for _, label in menu_module.MENU_BUTTONS:
         assert label in canvas.texts
 
@@ -486,3 +486,35 @@ def test_empty_name_shows_placeholder_until_editing():
     canvas = RecordingCanvas()
     menu_module.render(canvas, menu)
     assert any("玩家名称：|" in text for text in canvas.texts)
+
+
+class CoverCanvas(RecordingCanvas):
+    """额外记录整窗背景绘制与半透明面板的绘画布。"""
+
+    def __init__(self):
+        super().__init__()
+        self.covers = []
+        self.alphas = []
+
+    def image_cover(self, x, y, path, width, height):
+        self.covers.append((x, y, path, width, height))
+        return True
+
+    def rect_alpha(self, x, y, w, h, color, alpha):
+        self.alphas.append((x, y, w, h, alpha))
+        self.rects.append((x, y, w, h))
+
+
+def test_menu_draws_background_cover_and_translucent_panel():
+    """首页要有整窗背景图 + 半透明面板，文字才压在面板上而不是裸在插画上。"""
+    canvas = CoverCanvas()
+    menu = MainMenu()
+
+    size = menu_module.render(canvas, menu)
+
+    assert size == (menu_module.WIDTH, menu_module.HEIGHT)
+    background = menu_module.background_path()
+    assert background is not None
+    assert canvas.covers == [(0, 0, background, *size)]
+    assert any(rect == menu_module.MENU_PANEL for rect in canvas.rects)
+    assert any(alpha < 255 for *_, alpha in canvas.alphas)
