@@ -117,6 +117,24 @@ def role_background_color(role):
     return ROLE_BG_FALLBACK.get(role, ROLE_BG_FALLBACK["战士"])
 
 
+# ---- 敌人素材（v1.4）：敌人名 -> assets/ 下的立绘（96×96 透明底）----
+# 地图格按 tile 尺寸贴，右侧敌人行头像按 34 贴；缺图退回色块 + 名字首字。
+ENEMY_ASSET_FILES = {
+    "杂兵": "enemy_grunt.png",
+    "射手": "enemy_shooter.png",
+    "Boss": "enemy_boss.png",
+}
+
+
+def enemy_asset_path(name):
+    """敌人名 → 立绘绝对路径；没有素材或文件缺失时返回 None。"""
+    filename = ENEMY_ASSET_FILES.get(name)
+    if filename is None:
+        return None
+    path = _os.path.join(_ASSETS_ROOT, filename)
+    return path if _os.path.isfile(path) else None
+
+
 # 面板里固定预留的名额；实际渲染/点击按「至少这么多、按快照数量放大」计算。
 ENEMY_SLOTS = 4
 PLAYER_SLOTS = 4
@@ -389,6 +407,7 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
                 size=12,
             )
         players = players_by_pos.get((x, y), [])
+        tile = layout.tile_size
         for index, player in enumerate(players):
             # 同格多人时错开叠放，保证每个人都与站位可见。
             offset = index * 5
@@ -397,7 +416,6 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
             pw = rw - offset
             ph = rh - offset
             asset = role_asset_path(player.get("role"))
-            tile = layout.tile_size
             if asset and hasattr(canvas, "image") and canvas.image(px, py, asset, size=tile - offset * 2):
                 # 贴图成功：倒地叠红叉
                 if player.get("downed"):
@@ -410,6 +428,18 @@ def _draw_map(canvas, chapter_map, view, layout: Layout):
         enemies = enemies_by_pos.get((x, y), [])
         for index, enemy in enumerate(enemies):
             offset = index * 4
+            ex = rx + 4 + offset
+            ey = ry + 4 + offset
+            size = tile - 8 - offset * 2
+            asset = enemy_asset_path(enemy.get("name"))
+            if asset and hasattr(canvas, "image") and canvas.image(ex, ey, asset, size=size):
+                # 贴图成功：倒地（死亡）叠红叉，与玩家倒地的画法一致。
+                if enemy.get("down"):
+                    canvas.text(
+                        ex + size // 2 - 6, ey + size // 2 - 10,
+                        "X", theme.danger, size=28,
+                    )
+                continue
             canvas.rect(
                 rx + 4 + offset,
                 ry + 4 + offset,
@@ -745,25 +775,26 @@ def enemy_card_stats(enemy):
 
 
 def _draw_enemy_row(canvas, enemy, index, layout):
-    """敌人行：头像占位 + 名字 + HP/AC/移动 + 命中/伤害，风格对齐玩家卡。"""
+    """敌人行：头像 + 名字 + HP/AC + 命中/伤害，风格对齐玩家卡。"""
     theme = active_theme()
     row_x, row_y, row_w, row_h = enemy_row_rect(index, layout)
     down = bool(enemy.get("down"))
     fill = theme.enemy_row_down if down else theme.enemy_row
     canvas.rect(row_x, row_y, row_w, row_h, fill, theme.tile_outline)
 
-    # 敌人没有立绘素材：用阵营底色方块 + 名字首字当头像（与角色缺图时一致）。
+    # 敌人头像：有立绘（assets/enemy_*.png）就贴图，缺图退回阵营底色方块 + 首字。
     avatar = 34
-    canvas.rect(
-        row_x + 6, row_y + 6, avatar, avatar, enemy_color(enemy), theme.tile_outline
-    )
-    canvas.text(
-        row_x + 6 + avatar // 2 - 7,
-        row_y + 6 + avatar // 2 - 9,
-        (enemy.get("name") or "?")[:1],
-        theme.on_accent,
-        size=16,
-    )
+    ax, ay = row_x + 6, row_y + 6
+    art = enemy_asset_path(enemy.get("name"))
+    if not (art and hasattr(canvas, "image") and canvas.image(ax, ay, art, size=avatar)):
+        canvas.rect(ax, ay, avatar, avatar, enemy_color(enemy), theme.tile_outline)
+        canvas.text(
+            ax + avatar // 2 - 7,
+            ay + avatar // 2 - 9,
+            (enemy.get("name") or "?")[:1],
+            theme.on_accent,
+            size=16,
+        )
 
     text_x = row_x + 6 + avatar + 8
     text_w = row_x + row_w - 6 - text_x
