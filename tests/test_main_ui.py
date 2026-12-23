@@ -609,8 +609,8 @@ def test_remote_controller_shows_check_popup_and_confirms():
     assert client.sent[-1] == {"type": "end_turn"}
 
 
-def test_remote_controller_clears_popup_when_check_resolved():
-    """Host 结算后广播不再带 pending_check，客户端弹窗要跟着收起。"""
+def test_remote_controller_switches_from_prompt_to_result_popup():
+    """Host 结算后广播带 pending_result，客户端弹窗要从描述态切到结果态。"""
     chapter_map = board.load_map("chapter1")
     session = GameSession(
         chapter_id="chapter1",
@@ -628,7 +628,9 @@ def test_remote_controller_clears_popup_when_check_resolved():
     session.step({"type": "action", "action": "confirm_check"})
     controller.on_broadcast(session.snapshot())
 
-    assert controller.popup is None
+    assert controller.popup is not None
+    assert controller.popup["state"] == "result"
+    assert controller.popup["event_id"] == "E_004"
 
 
 def test_menu_key_text_accepts_fullwidth_and_shifted_semicolon():

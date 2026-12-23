@@ -54,6 +54,14 @@ class SessionError(RuntimeError):
     """非法指令：违反回合、地形或阶段约束。"""
 
 
+# 非检定事件（reward / trap）的单段结果弹窗：kind -> (结论标签, 是否正面)。
+# 与 check 事件的结果弹窗共用一套视图形状，只是没有骰点。
+EVENT_POPUP_LABELS = {
+    "reward": ("奖励", True),
+    "trap": ("陷阱", False),
+}
+
+
 class GameSession:
     """一局游戏的状态机。"""
 
@@ -282,6 +290,13 @@ class GameSession:
         if result.message:
             log.append(result.message)
 
+        # 奖励 / 陷阱类事件没有掷骰，调查即结算，直接弹单段结果弹窗；
+        # 其余事件（战斗）不弹结果弹窗，顺手清掉上一轮可能残留的弹窗数据。
+        if result.kind in EVENT_POPUP_LABELS:
+            self.pending_result = self._event_popup_view(result, player.seat)
+        else:
+            self.pending_result = None
+
         enemies = (result.spawn_request or {}).get("enemies") or []
         if enemies:
             log.extend(self._enter_combat(enemies, position))
@@ -378,6 +393,27 @@ class GameSession:
             "roll": roll,
             "success": bool(success),
             "outcome": outcome,
+            "outcome_label": label,
+            "text": text,
+        }
+
+    def _event_popup_view(self, result, seat):
+        """非检定事件（奖励 / 陷阱）的单段结果弹窗：没有骰点，只给结论与效果。
+
+        文字沿用检定的诚实规则：数值被 HP 上下限截断时，分支原文数值已失真，
+        改为只报实际增减量。
+        """
+        label, positive = EVENT_POPUP_LABELS.get(result.kind, ("事件", True))
+        text = result.message
+        if self._amounts_truncated(result):
+            text = "；".join(self._applied_lines(result))
+        return {
+            "event_id": result.event_id,
+            "title": result.title,
+            "trigger_seat": seat,
+            "roll": None,
+            "success": positive,
+            "outcome": result.kind,
             "outcome_label": label,
             "text": text,
         }
@@ -1053,6 +1089,10 @@ class GameSession:
             "next_chapter": self.next_chapter,
             "pending_check": (
                 dict(self.pending_check) if self.pending_check else None
+            ),
+            # 结果弹窗数据源：check 事件与奖励 / 陷阱事件共用，联机端据此同步弹窗。
+            "pending_result": (
+                dict(self.pending_result) if self.pending_result else None
             ),
             "players": [self._player_view(player) for player in self.players],
             "enemies": [

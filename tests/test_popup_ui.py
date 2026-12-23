@@ -154,6 +154,106 @@ def test_render_result_popup_shows_big_roll_and_outcome():
     assert all(label not in texts for label in ("大成功", "大失败"))
 
 
+def make_event_session(event_id, hp=None):
+    """单个调查点的最小对局：用于奖励 / 陷阱类事件的单段结果弹窗。"""
+    cells = {(x, y): Cell() for x in range(3) for y in range(3)}
+    cells[(0, 0)] = Cell(event_id=event_id)
+    player = PlayerCharacter("玩家1", "战士", 1)
+    if hp is not None:
+        player.hp = hp
+    return GameSession(
+        chapter_id="chapter1",
+        cells=cells,
+        players=[player],
+        event_engine=EventEngine("chapter1"),
+    )
+
+
+# ---- 非检定事件（奖励 / 陷阱）的单段结果弹窗 ----
+
+
+def test_reward_event_opens_result_popup():
+    session = make_event_session("E_001")
+
+    broadcast = session.step({"type": "action", "action": "investigate"})
+
+    popup = session.pending_result
+    assert popup["event_id"] == "E_001"
+    assert popup["title"] == "废弃营火"
+    assert popup["outcome"] == "reward"
+    assert popup["outcome_label"] == "奖励"
+    assert popup["success"] is True
+    assert popup["roll"] is None
+    assert session.pending_check is None
+    # 弹窗数据要跟着广播走，联机端才能同步看到。
+    assert broadcast["pending_result"] == popup
+
+
+def test_trap_event_opens_result_popup_with_damage_text():
+    session = make_event_session("E_002")
+
+    session.step({"type": "action", "action": "investigate"})
+
+    popup = session.pending_result
+    assert popup["outcome"] == "trap"
+    assert popup["outcome_label"] == "陷阱"
+    assert popup["success"] is False
+    assert "3" in popup["text"]
+
+
+def test_reward_popup_reports_applied_amount_when_hp_capped():
+    """满血吃营火时名义数值会失真，弹窗改为只报实际恢复量。"""
+    session = make_event_session("E_001")
+    session.players[0].hp = session.players[0].max_hp
+
+    session.step({"type": "action", "action": "investigate"})
+
+    assert session.pending_result["text"] == "玩家1 实际恢复 0 点 HP"
+
+
+def test_check_event_still_waits_for_confirm_without_result_popup():
+    session = make_check_session(15)
+
+    session.step({"type": "action", "action": "investigate"})
+
+    assert session.pending_check is not None
+    assert session.pending_result is None
+
+
+def test_clearing_result_popup_drops_it_from_broadcast():
+    session = make_event_session("E_001")
+    session.step({"type": "action", "action": "investigate"})
+
+    session.clear_pending_result()
+
+    assert session.pending_result is None
+    assert session.snapshot()["pending_result"] is None
+
+
+
+def test_reward_result_popup_renders_label_without_roll():
+    """奖励 / 陷阱弹窗没有骰点：只画结论标签与结果文字。"""
+    popup = ui_popup.result_popup(
+        {
+            "event_id": "E_001",
+            "title": "废弃营火",
+            "roll": None,
+            "success": True,
+            "outcome": "reward",
+            "outcome_label": "奖励",
+            "text": "全队恢复 4 HP。",
+        }
+    )
+    canvas = RecordingCanvas()
+
+    render.render_popup(canvas, popup)
+
+    texts = [text for text, *_ in canvas.texts]
+    assert "奖励" in texts
+    assert "全队恢复 4 HP。" in texts
+    assert not any(text.startswith("d20") for text in texts)
+
+
 class ImageCanvas(RecordingCanvas):
     """记录 image 调用并假装绘制成功的画布。"""
 
