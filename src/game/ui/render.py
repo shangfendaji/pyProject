@@ -82,9 +82,11 @@ UNREADY_CARD_BG = DEFAULT_THEME.lobby_unready   # #0c0f10（未准备竖卡暗�
 EVENT_IMAGE_FILES = {
     "E_001": "event_campfire.png",       # 废弃营火
     "E_002": "event_trap.png",           # 绊索陷阱
+    "E_003": "event_ambush.png",         # 林中伏兵
     "E_004": "event_stone.png",          # 古老石碑
     "E_005": "event_chest.png",          # 神秘宝箱
     "E_006": "event_hut.png",            # 猎人小屋
+    "E_BOSS": "event_boss.png",          # 迷雾中的巨影
     "DEBUG_CHECK": "event_stone.png",    # F5 调试样例（与石碑同图）
 }
 
