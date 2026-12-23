@@ -5,6 +5,9 @@
 
 import pytest
 
+from pathlib import Path
+
+from game import config
 from game import session
 from game.board import load_map
 from game.main import build_local_session
@@ -536,3 +539,90 @@ def test_run_ui_click_card_toggle_expands_then_collapses(monkeypatch):
 
     assert controller.expanded_cards == {1}
     assert controller.view["players"][0]["seat"] == 1
+
+# ---- 敌人立绘（assets/enemy_*.png）----
+
+
+def make_enemy(name, index=0, pos=(1, 1), **extra):
+    enemy = {
+        "index": index,
+        "name": name,
+        "hp": 8,
+        "max_hp": 8,
+        "boss": name == "Boss",
+        "down": False,
+        "pos": list(pos),
+        "range": 1,
+        "move_points": 3,
+    }
+    enemy.update(extra)
+    return enemy
+
+
+def test_enemy_asset_files_cover_every_template():
+    """config.ENEMIES 里的每个敌人都要有立绘，避免新增敌人时静默退化成色块。"""
+    for name in config.ENEMIES:
+        path = render.enemy_asset_path(name)
+        assert path is not None, name
+        assert Path(path).is_file()
+
+
+def test_enemy_row_draws_34px_avatar():
+    chapter_map = load_map("chapter1")
+    view = make_view(enemies=[make_enemy("杂兵")])
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map)
+
+    avatars = [
+        (path, size)
+        for _x, _y, path, size, _w, _h in canvas.images
+        if size == 34
+    ]
+    assert ("enemy_grunt.png", 34) == (
+        Path(avatars[0][0]).name,
+        avatars[0][1],
+    )
+
+
+def test_enemy_map_tile_draws_sprite_instead_of_color_block():
+    chapter_map = load_map("chapter1")
+    view = make_view(players=[], enemies=[make_enemy("射手")])
+    canvas = RecordingCanvas()
+    layout = render.layout_for_view(chapter_map, view)
+
+    render.render(canvas, view, chapter_map, layout=layout)
+
+    # 地图格：tile - 8 = 40，贴射手立绘；同时不再画阵营色块。
+    tile_icons = [
+        path for _x, _y, path, size, _w, _h in canvas.images
+        if size == layout.tile_size - 8
+    ]
+    assert [Path(path).name for path in tile_icons] == ["enemy_shooter.png"]
+    enemy_fill = theme_module.DEFAULT_THEME.enemy_ranged
+    assert all(fill != enemy_fill for _x, _y, _w, _h, fill, _o in canvas.rects)
+
+
+def test_down_enemy_sprite_gets_red_cross():
+    chapter_map = load_map("chapter1")
+    view = make_view(players=[], enemies=[make_enemy("Boss", down=True)])
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map)
+
+    paths = [Path(path).name for _x, _y, path, _s, _w, _h in canvas.images]
+    assert "enemy_boss.png" in paths
+    assert "X" in [text for text, *_ in canvas.texts]
+
+
+def test_unknown_enemy_name_falls_back_to_color_block():
+    chapter_map = load_map("chapter1")
+    view = make_view(players=[], enemies=[make_enemy("未知敌人")])
+    canvas = RecordingCanvas()
+
+    render.render(canvas, view, chapter_map)
+
+    assert render.enemy_asset_path("未知敌人") is None
+    assert all("enemy_" not in path for _x, _y, path, _s, _w, _h in canvas.images)
+    texts = " ".join(text for text, *_ in canvas.texts)
+    assert "未知敌人" in texts
