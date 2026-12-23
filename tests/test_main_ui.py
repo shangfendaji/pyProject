@@ -646,3 +646,45 @@ def test_menu_key_text_accepts_fullwidth_and_shifted_semicolon():
     assert main_module._menu_key_fallback(pygame, pygame.K_SEMICOLON) == ":"
     assert main_module._menu_key_fallback(pygame, pygame.K_COLON) == ":"
     assert main_module._menu_key_fallback(pygame, pygame.K_a) == "a"
+
+def test_remote_controller_ack_notifies_host_so_popup_stops_reopening():
+    """结果弹窗「确定」要通知 Host 清 pending_result，否则广播会把它重新推回来。"""
+    chapter_map = board.load_map("chapter1")
+    session = GameSession(
+        chapter_id="chapter1",
+        cells=chapter_map.cells,
+        players=[PlayerCharacter("玩家1", "战士", 1, x=5, y=8)],
+        event_engine=EventEngine("chapter1"),
+    )
+    session.step({"type": "action", "action": "investigate"})
+    session.step({"type": "action", "action": "confirm_check"})
+    view = dict(session.snapshot(), your_seat=1)
+    assert view["pending_result"] is not None
+
+    class FakeClient:
+        def __init__(self, host, port, *, on_broadcast=None, on_disconnect=None):
+            self.sent = []
+
+        def connect(self, claim_token=None, name=None):
+            pass
+
+        def send_intent(self, intent):
+            self.sent.append(intent)
+
+        def close(self):
+            pass
+
+    controller = main_module.RemoteController(chapter_map)
+    controller.connect(("127.0.0.1", 1), client_factory=FakeClient)
+    client = controller.client
+    controller.on_broadcast(view)
+
+    controller.dispatch({"type": "ui", "action": "event_ack"})
+
+    assert controller.popup is None
+    assert {"type": "action", "action": "ack_result"} in client.sent
+
+    # Host 处理 ack 后广播不再带 pending_result，弹窗不会再被推回来。
+    session.step({"type": "action", "action": "ack_result"})
+    controller.on_broadcast(dict(session.snapshot(), your_seat=1))
+    assert controller.popup is None

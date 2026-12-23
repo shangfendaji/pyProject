@@ -683,9 +683,11 @@ class RemoteController:
             self.dispatch({"type": "end_turn"})
             return
         if action == "event_ack":
-            # 结果弹窗只关掉本机这一份；联机结果同时写进公共日志。
+            # 结果弹窗只关掉本机这一份，同时通知 Host 清掉 pending_result，
+            # 否则下一次广播会把同一个弹窗重新推回来（表现为「一直弹出」）。
             with self._lock:
                 self.popup = None
+            self.dispatch({"type": "action", "action": "ack_result"})
             return
         draft = self.creation_draft
         if draft is None:

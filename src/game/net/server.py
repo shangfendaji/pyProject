@@ -317,7 +317,15 @@ class Server:
             if self.require_start and not self.lobby.started:
                 self._send(conn, {"type": ERROR, "message": "对局尚未开始"})
                 return
-            if self.lobby.seat_of(conn) != self.session.current_seat:
+            # 结果弹窗「确定」是纯展示操作：所有玩家都能点，不受回合座位限制。
+            ack_result = (
+                intent.get("type") == "action"
+                and intent.get("action") == "ack_result"
+            )
+            if (
+                not ack_result
+                and self.lobby.seat_of(conn) != self.session.current_seat
+            ):
                 # 意图隔离：只有当前回合座位的连接能结算，且不改任何状态。
                 self._send(conn, {"type": ERROR, "message": "不是你的回合"})
                 return

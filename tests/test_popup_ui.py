@@ -243,6 +243,19 @@ def test_combat_event_opens_encounter_popup_and_enters_combat():
     assert broadcast["pending_result"] == popup
 
 
+def test_ack_result_action_closes_popup_without_advancing_turn():
+    """联机「确定」走 ack_result 意图：清弹窗但不推进回合（任何阶段可点）。"""
+    session = make_event_session("E_001")
+    session.step({"type": "action", "action": "investigate"})
+    seat_before = session.current_seat
+
+    broadcast = session.step({"type": "action", "action": "ack_result"})
+
+    assert session.pending_result is None
+    assert broadcast["pending_result"] is None
+    assert session.current_seat == seat_before
+
+
 def test_check_event_still_waits_for_confirm_without_result_popup():
     session = make_check_session(15)
 
